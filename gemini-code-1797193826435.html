@@ -1,0 +1,6097 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Jogo 2D - v0.2 Skins &amp; Armaduras 360°</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0d1117;
+      overflow: hidden;
+      font-family: Arial, Helvetica, sans-serif;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Polyfill completo de roundRect (suporta número único e array [tl, tr, br, bl])
+if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, radii) {
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    let r = [0, 0, 0, 0];
+    if (typeof radii === 'number') {
+      r = [radii, radii, radii, radii];
+    } else if (Array.isArray(radii)) {
+      if (radii.length === 1) r = [radii[0], radii[0], radii[0], radii[0]];
+      else if (radii.length === 2) r = [radii[0], radii[1], radii[0], radii[1]];
+      else if (radii.length === 3) r = [radii[0], radii[1], radii[2], radii[1]];
+      else if (radii.length >= 4) r = [radii[0], radii[1], radii[2], radii[3]];
+    }
+    const maxR = Math.min(w * 0.5, h * 0.5);
+    r = r.map((v) => Math.max(0, Math.min(maxR, Number(v) || 0)));
+    this.moveTo(x + r[0], y);
+    this.lineTo(x + w - r[1], y);
+    this.quadraticCurveTo(x + w, y, x + w, y + r[1]);
+    this.lineTo(x + w, y + h - r[2]);
+    this.quadraticCurveTo(x + w, y + h, x + w - r[2], y + h);
+    this.lineTo(x + r[3], y + h);
+    this.quadraticCurveTo(x, y + h, x, y + h - r[3]);
+    this.lineTo(x, y + r[0]);
+    this.quadraticCurveTo(x, y, x + r[0], y);
+    this.closePath();
+    return this;
+  };
+}
+
+let W = 1280;
+let H = 600;
+
+function resize() {
+  const ratio = window.innerWidth / window.innerHeight;
+  H = 600;
+  W = Math.max(960, Math.round(H * ratio));
+  canvas.width = W;
+  canvas.height = H;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ==================== SISTEMA DE ÁUDIO (SONS/ + CLONAGEM + SOM UI WEB AUDIO) ====================
+const soundSystem = {
+  audioCtx: null,
+  templates: {},
+  loaded: false
+};
+
+function ensureAudioContext() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!soundSystem.audioCtx) {
+      soundSystem.audioCtx = new AudioCtx();
+    }
+    if (soundSystem.audioCtx.state === 'suspended') {
+      const p = soundSystem.audioCtx.resume();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+    return soundSystem.audioCtx;
+  } catch (_) {
+    return null;
+  }
+}
+
+function createAudioTemplate(key, candidates) {
+  const audio = new Audio();
+  audio.preload = 'auto';
+  const list = Array.isArray(candidates) ? candidates : [candidates];
+  let idx = 0;
+
+  audio.src = list[0];
+  audio.addEventListener('error', () => {
+    idx += 1;
+    if (idx < list.length) {
+      audio.src = list[idx];
+      try { audio.load(); } catch (_) {}
+    }
+  }, { passive: true });
+
+  try { audio.load(); } catch (_) {}
+  soundSystem.templates[key] = audio;
+}
+
+function initSoundAssets() {
+  if (soundSystem.loaded) return;
+  soundSystem.loaded = true;
+
+  createAudioTemplate('in_jump', [
+    'sons/1-Som_in_jump 2026-12-13 14_47.m4a',
+    'sons/1-Som_in_jump.m4a',
+    'sons/som_in_jump.m4a'
+  ]);
+  createAudioTemplate('out_jump', [
+    'sons/1-Som_out_jump 2026-12-13 14_47.m4a',
+    'sons/1-Som_out_jump.m4a',
+    'sons/som_out_jump.m4a'
+  ]);
+  createAudioTemplate('shot', [
+    'sons/som_disparo.m4a',
+    'sons/1-som_disparo.m4a'
+  ]);
+  createAudioTemplate('reload', [
+    'sons/1-Som_recarga 2026-12-13 14_44.m4a',
+    'sons/1-Som_recarga.m4a',
+    'sons/som_recarga.m4a'
+  ]);
+  createAudioTemplate('kill', [
+    'sons/1-som_kill 2026-12-13 14_55.m4a',
+    'sons/1-som_kill.m4a',
+    'sons/som_kill.m4a'
+  ]);
+}
+
+function playSoundEffect(key, volume = 0.85) {
+  initSoundAssets();
+  const baseAudio = soundSystem.templates[key];
+  if (!baseAudio || !baseAudio.src) return;
+
+  try {
+    const clone = baseAudio.cloneNode(true);
+    clone.volume = Math.max(0, Math.min(1, volume));
+    clone.currentTime = 0;
+    clone.addEventListener('ended', () => {
+      try {
+        clone.src = '';
+        clone.remove();
+      } catch (_) {}
+    }, { once: true, passive: true });
+
+    const playPromise = clone.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {});
+    }
+  } catch (_) {}
+}
+
+function playUiClickSound() {
+  const ctxAudio = ensureAudioContext();
+  if (!ctxAudio) return;
+
+  try {
+    const now = ctxAudio.currentTime;
+    const osc = ctxAudio.createOscillator();
+    const gain = ctxAudio.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.045);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.05, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.05);
+
+    osc.connect(gain);
+    gain.connect(ctxAudio.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.055);
+  } catch (_) {}
+}
+
+initSoundAssets();
+
+// ==================== TELA CHEIA SEGURA ====================
+function requestGameFullscreen() {
+  ensureAudioContext();
+  try {
+    const docEl = document.documentElement;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      if (docEl.requestFullscreen) {
+        const p = docEl.requestFullscreen();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } else if (docEl.webkitRequestFullscreen) {
+        docEl.webkitRequestFullscreen();
+      }
+    }
+  } catch (_) {}
+}
+
+window.addEventListener('pointerdown', () => {
+  requestGameFullscreen();
+}, { once: true, passive: true });
+
+// ==================== MOEDAS E CONFIGURAÇÕES DE CONTROLES ====================
+const STORAGE_KEYS = {
+  coins: 'jogo2d_coins_v1',
+  controlMode: 'jogo2d_control_mode_v1'
+};
+
+function loadSavedCoins() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.coins);
+    const val = raw !== null ? parseInt(raw, 10) : 150;
+    return Number.isFinite(val) && val >= 0 ? val : 150;
+  } catch (_) {
+    return 150;
+  }
+}
+
+function saveCoins(val) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.coins, String(Math.max(0, Math.floor(val))));
+  } catch (_) {}
+}
+
+function loadSavedControlMode() {
+  try {
+    const mode = localStorage.getItem(STORAGE_KEYS.controlMode);
+    if (mode === 'keyboard_mouse' || mode === 'mobile') return mode;
+  } catch (_) {}
+  const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+  return isTouchDevice ? 'mobile' : 'keyboard_mouse';
+}
+
+function saveControlMode(mode) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.controlMode, mode);
+  } catch (_) {}
+}
+
+const walletSystem = {
+  coins: loadSavedCoins()
+};
+
+const settingsState = {
+  open: false,
+  returnScreen: 'lobby',
+  controlMode: loadSavedControlMode()
+};
+
+function isMobileControlsEnabled() {
+  return settingsState.controlMode === 'mobile';
+}
+
+function setControlMode(mode) {
+  if (mode !== 'mobile' && mode !== 'keyboard_mouse') return;
+  settingsState.controlMode = mode;
+  saveControlMode(mode);
+  if (!isMobileControlsEnabled()) {
+    joystick.active = false;
+    joystick.touchId = null;
+    joystick.valueX = 0;
+    joystick.knobX = joystick.baseX;
+    joystick.knobY = joystick.baseY;
+    jumpBtn.pressed = false;
+    jumpBtn.touchId = null;
+    fireStick.active = false;
+    fireStick.touchId = null;
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+    fireStick.magnitude = 0;
+  }
+  lobbySystem.statusMessage = mode === 'mobile' ? 'Controles: Mobile ativados' : 'Controles: Teclado e Mouse ativados';
+  lobbySystem.statusTimer = 2.0;
+}
+
+function awardCoins(amount, label = '') {
+  const add = Math.max(0, Math.floor(amount));
+  if (add <= 0) return;
+  walletSystem.coins += add;
+  saveCoins(walletSystem.coins);
+  lobbySystem.statusMessage = `+${add} MOEDAS${label ? ' (' + label + ')' : ''}!`;
+  lobbySystem.statusTimer = 2.4;
+}
+
+// ==================== CONFIGURAÇÕES DO MUNDO ====================
+const WORLD = {
+  groundY: 475,
+  gravity: 0.72,
+  time: 0
+};
+
+const camera = { x: 0 };
+
+const stones = [];
+const grassBlades = [];
+
+for (let i = -30; i < 250; i++) {
+  const baseX = i * 95;
+  stones.push({
+    x: baseX + (Math.sin(i * 13.7) * 0.5 + 0.5) * 70,
+    y: WORLD.groundY + 26 + (Math.cos(i * 7.3) * 0.5 + 0.5) * 75,
+    rx: 8 + (Math.abs(Math.sin(i * 3.1)) * 12),
+    ry: 5 + (Math.abs(Math.cos(i * 5.2)) * 7),
+    rot: Math.sin(i) * 0.4,
+    shade: i % 2 === 0 ? '#5b6069' : '#464a52'
+  });
+}
+
+for (let i = -100; i < 1200; i++) {
+  grassBlades.push({
+    x: i * 11,
+    h: 9 + (Math.abs(Math.sin(i * 1.9)) * 10),
+    lean: Math.sin(i * 0.7) * 4,
+    phase: i * 0.35,
+    color: i % 3 === 0 ? '#3fa637' : (i % 3 === 1 ? '#2f8a29' : '#4ec244')
+  });
+}
+
+// ==================== SKINS, PEÇAS POR CATEGORIA, LOBBY, PERFIL, LOJA E COFRE ====================
+const SKINS = {
+  padrao: {
+    id: 'padrao',
+    name: 'Padrão (Adam)',
+    tag: 'PADRÃO',
+    inStore: true,
+    priceLabel: 'GRÁTIS',
+    shirtLight: '#c4c7cc',
+    shirtMid: '#a5a9b0',
+    shirtDark: '#7d818a',
+    shirtStyle: 'tank_default',
+    armStyle: 'skin',
+    hoodie: true,
+    cordColor: '#6e472b',
+    chestText: 'FF',
+    pantsDark: '#29221c',
+    pantsMid: '#382f27',
+    pantsStyle: 'default',
+    shoeType: 'boot',
+    bootColor: '#1c1815',
+    soleColor: '#332d27',
+    headPreset: 'hood_padrao',
+    maskPreset: 'none'
+  },
+  cibernetico_garras: {
+    id: 'cibernetico_garras',
+    name: 'Cibernético Garras Douradas',
+    tag: 'LENDÁRIA',
+    inStore: true,
+    priceLabel: '499 GEMAS',
+    shirtLight: '#181a1f',
+    shirtMid: '#121317',
+    shirtDark: '#0b0c0f',
+    shirtStyle: 'cyber_claws',
+    armStyle: 'cyber_silver',
+    hoodie: false,
+    cordColor: '#f59f00',
+    chestText: '',
+    pantsDark: '#16181d',
+    pantsMid: '#20232a',
+    pantsStyle: 'baggy_gold_pouch',
+    shoeType: 'sneaker_black_white',
+    bootColor: '#17191e',
+    soleColor: '#f1f5f9',
+    headPreset: 'cyber_white_bandana',
+    maskPreset: 'mask_glasses_black'
+  },
+  tatico_azul_chinelo: {
+    id: 'tatico_azul_chinelo',
+    name: 'Tático Azul & Chinelo',
+    tag: 'ESPECIAL',
+    inStore: true,
+    priceLabel: '399 GEMAS',
+    shirtLight: '#1e3a5f',
+    shirtMid: '#162942',
+    shirtDark: '#10151c',
+    shirtStyle: 'tactical_blue_vest',
+    armStyle: 'sleeve_tactical_blue',
+    hoodie: false,
+    cordColor: '#38bdf8',
+    chestText: '',
+    pantsDark: '#1e222b',
+    pantsMid: '#282d38',
+    pantsStyle: 'tactical_red_straps',
+    shoeType: 'flip_flop',
+    bootColor: '#14171f',
+    soleColor: '#262b36',
+    headPreset: 'cap_blue_backwards',
+    maskPreset: 'mask_black_scar'
+  },
+  rick_sanchez: {
+    id: 'rick_sanchez',
+    name: 'Rick Sanchez (Cientista)',
+    tag: 'COLAB',
+    inStore: true,
+    priceLabel: '599 GEMAS',
+    shirtLight: '#f8fafc',
+    shirtMid: '#e2e8f0',
+    shirtDark: '#cbd5e1',
+    shirtStyle: 'lab_coat',
+    armStyle: 'sleeve_white_coat',
+    hoodie: false,
+    cordColor: '#67e8f9',
+    chestText: '',
+    pantsDark: '#594a36',
+    pantsMid: '#6e5c44',
+    pantsStyle: 'slacks_brown',
+    shoeType: 'dress_shoe_black',
+    bootColor: '#1a1c20',
+    soleColor: '#333842',
+    headPreset: 'rick_hair',
+    maskPreset: 'rick_unibrow'
+  },
+  naruto_uzumaki: {
+    id: 'naruto_uzumaki',
+    name: 'Naruto Uzumaki (Shinobi)',
+    tag: 'COLAB',
+    inStore: true,
+    priceLabel: '599 GEMAS',
+    shirtLight: '#f97316',
+    shirtMid: '#ea580c',
+    shirtDark: '#18181b',
+    shirtStyle: 'shinobi_jacket',
+    armStyle: 'sleeve_shinobi',
+    hoodie: false,
+    cordColor: '#f97316',
+    chestText: '',
+    pantsDark: '#ea580c',
+    pantsMid: '#f97316',
+    pantsStyle: 'shinobi_orange_bandage',
+    shoeType: 'shinobi_sandal',
+    bootColor: '#181a20',
+    soleColor: '#272a33',
+    headPreset: 'naruto_headband',
+    maskPreset: 'naruto_whiskers'
+  },
+  oni_samurai_cyber: {
+    id: 'oni_samurai_cyber',
+    name: 'Demônio Oni / Samurai Cyber',
+    tag: 'MÍTICA',
+    inStore: true,
+    priceLabel: '499 GEMAS',
+    shirtLight: '#1e325c',
+    shirtMid: '#162442',
+    shirtDark: '#d4af37',
+    shirtStyle: 'oni_armor_gold',
+    armStyle: 'sleeve_oni_gold',
+    hoodie: false,
+    cordColor: '#d4af37',
+    chestText: '',
+    pantsDark: '#17191f',
+    pantsMid: '#21242c',
+    pantsStyle: 'baggy_gold_pouch',
+    shoeType: 'sneaker_black_white',
+    bootColor: '#17191e',
+    soleColor: '#f1f5f9',
+    headPreset: 'oni_hair_bun',
+    maskPreset: 'oni_mask_red'
+  },
+  street_casual_fogo: {
+    id: 'street_casual_fogo',
+    name: 'Street Casual Fogo',
+    tag: 'LOJA',
+    inStore: true,
+    priceLabel: '349 GEMAS',
+    shirtLight: '#18191d',
+    shirtMid: '#121317',
+    shirtDark: '#f97316',
+    shirtStyle: 'flame_tee',
+    armStyle: 'sleeve_flame_black',
+    hoodie: false,
+    cordColor: '#f97316',
+    chestText: '',
+    pantsDark: '#15171c',
+    pantsMid: '#1e2027',
+    pantsStyle: 'street_teal_side',
+    shoeType: 'flip_flop',
+    bootColor: '#14171f',
+    soleColor: '#262b36',
+    headPreset: 'cap_black_gold_f',
+    maskPreset: 'bandana_symbols'
+  },
+  demonio_blue_cyber: {
+    id: 'demonio_blue_cyber',
+    name: 'Demônio Blue Cibernético',
+    tag: 'MÍTICA',
+    inStore: true,
+    priceLabel: '499 GEMAS',
+    shirtLight: '#171b24',
+    shirtMid: '#10141c',
+    shirtDark: '#00d2ff',
+    shirtStyle: 'cyber_blue_armor',
+    armStyle: 'cyber_blue_mech',
+    hoodie: false,
+    cordColor: '#00d2ff',
+    chestText: '',
+    pantsDark: '#16181d',
+    pantsMid: '#20232a',
+    pantsStyle: 'baggy_gold_pouch',
+    shoeType: 'sneaker_black_white',
+    bootColor: '#17191e',
+    soleColor: '#f1f5f9',
+    headPreset: 'cyber_blue_helmet',
+    maskPreset: 'cyber_blue_visor'
+  },
+  demonio_japones_jaqueta: {
+    id: 'demonio_japones_jaqueta',
+    name: 'Demônio Japonês / Jaqueta Azul',
+    tag: 'ESPECIAL',
+    inStore: true,
+    priceLabel: '399 GEMAS',
+    shirtLight: '#1d4ed8',
+    shirtMid: '#1e40af',
+    shirtDark: '#111318',
+    shirtStyle: 'royal_bomber_open',
+    armStyle: 'sleeve_royal_stripes',
+    hoodie: false,
+    cordColor: '#ffffff',
+    chestText: '',
+    pantsDark: '#16181e',
+    pantsMid: '#1f222a',
+    pantsStyle: 'jogger_white_side',
+    shoeType: 'flip_flop',
+    bootColor: '#14171f',
+    soleColor: '#262b36',
+    headPreset: 'oni_hair_bun',
+    maskPreset: 'oni_mask_red'
+  },
+  urbano_nocturno: {
+    id: 'urbano_nocturno',
+    name: 'Sombra Urbana',
+    tag: 'ESPECIAL',
+    inStore: true,
+    priceLabel: '299 GEMAS',
+    shirtLight: '#1e2024',
+    shirtMid: '#15171a',
+    shirtDark: '#0e0f12',
+    shirtStyle: 'tank_default',
+    armStyle: 'skin',
+    hoodie: false,
+    cordColor: '#3a3f47',
+    chestText: '',
+    pantsDark: '#d8cfb8',
+    pantsMid: '#eae2ce',
+    pantsStyle: 'default',
+    shoeType: 'sneaker_red_stripe',
+    bootColor: '#f4f6f8',
+    soleColor: '#cfd5dd',
+    stripeColor: '#e03131',
+    headPreset: 'none',
+    maskPreset: 'none'
+  },
+  areia_tatica: {
+    id: 'areia_tatica',
+    name: 'Caçador de Areia',
+    tag: 'LOJA',
+    inStore: true,
+    priceLabel: '199 GEMAS',
+    shirtLight: '#c9b28b',
+    shirtMid: '#b0976e',
+    shirtDark: '#8b7450',
+    shirtStyle: 'tank_default',
+    armStyle: 'skin',
+    hoodie: true,
+    cordColor: '#4a3728',
+    chestText: '05',
+    pantsDark: '#2c3029',
+    pantsMid: '#3a4036',
+    pantsStyle: 'default',
+    shoeType: 'boot',
+    bootColor: '#23201c',
+    soleColor: '#453f37',
+    headPreset: 'hood_areia',
+    maskPreset: 'none'
+  }
+};
+
+const VAULT_CATEGORIES = [
+  { id: 'head', label: 'CABEÇA/CAPUZ' },
+  { id: 'mask', label: 'MÁSCARA' },
+  { id: 'shirt', label: 'BLUSA' },
+  { id: 'pants', label: 'CALÇA/BERMUDA' },
+  { id: 'shoes', label: 'CALÇADO/TÊNIS' }
+];
+
+const VAULT_PARTS = {
+  head: [
+    { id: 'none', name: 'Sem Extra', type: 'none' },
+    { id: 'hood_padrao', name: 'Capuz Padrão', type: 'preset_hood', presetId: 'padrao' },
+    { id: 'cyber_white_bandana', name: 'Cabelo Branco + Bandana Amarela', type: 'cyber_white_bandana' },
+    { id: 'cap_blue_backwards', name: 'Boné Azul Virado p/ Trás', type: 'cap_blue_backwards' },
+    { id: 'rick_hair', name: 'Cabelo Espetado Azul (Rick)', type: 'rick_hair' },
+    { id: 'naruto_headband', name: 'Cabelo Loiro + Bandana Shinobi', type: 'naruto_headband' },
+    { id: 'oni_hair_bun', name: 'Coque Samurai + Chifres Oni', type: 'oni_hair_bun' },
+    { id: 'cap_black_gold_f', name: 'Boné Preto "F" Dourado', type: 'cap_black_gold_f' },
+    { id: 'cyber_blue_helmet', name: 'Capacete Cibernético Azul', type: 'cyber_blue_helmet' },
+    { id: 'hood_black', name: 'Capuz Preto', type: 'black_hood' },
+    { id: 'hood_areia', name: 'Capuz Areia', type: 'preset_hood', presetId: 'areia_tatica' },
+    { id: 'white_ponytail_ribbon', name: 'Cabelo Branco + Fita Laranja', type: 'white_ponytail_ribbon' }
+  ],
+  mask: [
+    { id: 'none', name: 'Sem Máscara', type: 'none' },
+    { id: 'mask_glasses_black', name: 'Máscara Preta + Óculos Escuros', type: 'mask_glasses_black' },
+    { id: 'mask_black_scar', name: 'Máscara Preta + Cicatriz Azul', type: 'mask_black_scar' },
+    { id: 'rick_unibrow', name: 'Monocelha Azul (Rick)', type: 'rick_unibrow' },
+    { id: 'naruto_whiskers', name: 'Marcas de Bigode Shinobi', type: 'naruto_whiskers' },
+    { id: 'oni_mask_red', name: 'Máscara Oni Vermelha Demoníaca', type: 'oni_mask_red' },
+    { id: 'bandana_symbols', name: 'Bandana Preta Estampada', type: 'bandana_symbols' },
+    { id: 'cyber_blue_visor', name: 'Visor Cibernético Azul Neon', type: 'cyber_blue_visor' },
+    { id: 'mask_nose_dot', name: 'Máscara Ponto Branco', type: 'mask_nose_dot' },
+    { id: 'mask_red_dark_eyes', name: 'Máscara Vermelha Sombria', type: 'mask_red_dark_eyes' }
+  ],
+  shirt: [
+    { id: 'shirt_padrao', name: 'Regata Padrão', presetId: 'padrao' },
+    { id: 'shirt_cibernetico', name: 'Regata Garras Douradas + Braços Cyber', presetId: 'cibernetico_garras' },
+    { id: 'shirt_tatico_azul', name: 'Colete Tático Blindado Azul', presetId: 'tatico_azul_chinelo' },
+    { id: 'shirt_rick', name: 'Jaleco Branco de Cientista', presetId: 'rick_sanchez' },
+    { id: 'shirt_naruto', name: 'Jaqueta Shinobi Laranja/Preta', presetId: 'naruto_uzumaki' },
+    { id: 'shirt_oni_samurai', name: 'Armadura Oni Ombreiras Ouro', presetId: 'oni_samurai_cyber' },
+    { id: 'shirt_street_fogo', name: 'Camiseta Street Chamas Fogo', presetId: 'street_casual_fogo' },
+    { id: 'shirt_demonio_blue', name: 'Armadura Cibernética Azul Neon', presetId: 'demonio_blue_cyber' },
+    { id: 'shirt_jaqueta_azul', name: 'Jaqueta Bomber Azul Royal', presetId: 'demonio_japones_jaqueta' },
+    { id: 'shirt_urbano', name: 'Blusa Sombra Urbana', presetId: 'urbano_nocturno' },
+    { id: 'shirt_areia', name: 'Blusa Caçador', presetId: 'areia_tatica' }
+  ],
+  pants: [
+    { id: 'pants_padrao', name: 'Bermuda Padrão', presetId: 'padrao' },
+    { id: 'pants_baggy_ouro', name: 'Calça Baggy Ouro + Pochetes FF', presetId: 'cibernetico_garras' },
+    { id: 'pants_tatica_vermelha', name: 'Calça Tática Alças Vermelhas', presetId: 'tatico_azul_chinelo' },
+    { id: 'pants_rick', name: 'Calça Social Marrom', presetId: 'rick_sanchez' },
+    { id: 'pants_naruto', name: 'Calça Ninja Laranja + Bandagem', presetId: 'naruto_uzumaki' },
+    { id: 'pants_street_fogo', name: 'Calça Street Estampa Turquesa', presetId: 'street_casual_fogo' },
+    { id: 'pants_jogger_branca', name: 'Calça Jogger Preta Detalhe Branco', presetId: 'demonio_japones_jaqueta' },
+    { id: 'pants_urbano', name: 'Bermuda Bege Clara', presetId: 'urbano_nocturno' },
+    { id: 'pants_areia', name: 'Bermuda Tática', presetId: 'areia_tatica' }
+  ],
+  shoes: [
+    { id: 'shoes_padrao', name: 'Coturno Padrão', presetId: 'padrao' },
+    { id: 'shoes_tenis_cyber', name: 'Tênis Esportivo Preto/Branco', presetId: 'cibernetico_garras' },
+    { id: 'shoes_chinelo', name: 'Chinelo de Dedo Tático', presetId: 'tatico_azul_chinelo' },
+    { id: 'shoes_rick', name: 'Sapato Social Preto', presetId: 'rick_sanchez' },
+    { id: 'shoes_naruto', name: 'Sandália Shinobi Aberta', presetId: 'naruto_uzumaki' },
+    { id: 'shoes_urbano', name: 'Tênis Branco Risco Vermelho', presetId: 'urbano_nocturno' },
+    { id: 'shoes_areia', name: 'Coturno Areia', presetId: 'areia_tatica' }
+  ]
+};
+
+const ALL_NEW_SKIN_IDS = [
+  'cibernetico_garras',
+  'tatico_azul_chinelo',
+  'rick_sanchez',
+  'naruto_uzumaki',
+  'oni_samurai_cyber',
+  'street_casual_fogo',
+  'demonio_blue_cyber',
+  'demonio_japones_jaqueta'
+];
+
+const STORE_SKIN_IDS = [
+  'cibernetico_garras',
+  'tatico_azul_chinelo',
+  'rick_sanchez',
+  'naruto_uzumaki',
+  'oni_samurai_cyber',
+  'street_casual_fogo',
+  'demonio_blue_cyber',
+  'demonio_japones_jaqueta',
+  'urbano_nocturno',
+  'areia_tatica',
+  'padrao'
+];
+
+const lobbySystem = {
+  screen: 'lobby',
+  playerNick: 'PKCOLDE_YT',
+  lobbyIdlePhase: 0,
+  armGestureTimer: 2.2,
+  armGestureActive: false,
+  armGestureProgress: 0,
+  statusMessage: '',
+  statusTimer: 0
+};
+
+const vaultState = {
+  activeCategory: 'head',
+  page: 0
+};
+
+const storeState = {
+  page: 0
+};
+
+let lobbyButtons = {
+  play: { x: 0, y: 0, w: 0, h: 0 },
+  store: { x: 0, y: 0, w: 0, h: 0 },
+  vault: { x: 0, y: 0, w: 0, h: 0 },
+  settings: { x: 0, y: 0, w: 0, h: 0 },
+  back: { x: 0, y: 0, w: 0, h: 0 },
+  defaultBtn: { x: 0, y: 0, w: 0, h: 0 },
+  prevPageBtn: { x: 0, y: 0, w: 0, h: 0 },
+  nextPageBtn: { x: 0, y: 0, w: 0, h: 0 },
+  modeMobileBtn: { x: 0, y: 0, w: 0, h: 0 },
+  modeKbMouseBtn: { x: 0, y: 0, w: 0, h: 0 },
+  tabs: [],
+  cards: []
+};
+
+function findPart(category, partId) {
+  const list = VAULT_PARTS[category] || [];
+  return list.find((p) => p.id === partId) || list[0];
+}
+
+function getShirtPartIdForSkin(skinId) {
+  const map = {
+    padrao: 'shirt_padrao',
+    cibernetico_garras: 'shirt_cibernetico',
+    tatico_azul_chinelo: 'shirt_tatico_azul',
+    rick_sanchez: 'shirt_rick',
+    naruto_uzumaki: 'shirt_naruto',
+    oni_samurai_cyber: 'shirt_oni_samurai',
+    street_casual_fogo: 'shirt_street_fogo',
+    demonio_blue_cyber: 'shirt_demonio_blue',
+    demonio_japones_jaqueta: 'shirt_jaqueta_azul',
+    urbano_nocturno: 'shirt_urbano',
+    areia_tatica: 'shirt_areia'
+  };
+  return map[skinId] || 'shirt_padrao';
+}
+
+function getPantsPartIdForSkin(skinId) {
+  const map = {
+    padrao: 'pants_padrao',
+    cibernetico_garras: 'pants_baggy_ouro',
+    tatico_azul_chinelo: 'pants_tatica_vermelha',
+    rick_sanchez: 'pants_rick',
+    naruto_uzumaki: 'pants_naruto',
+    oni_samurai_cyber: 'pants_baggy_ouro',
+    street_casual_fogo: 'pants_street_fogo',
+    demonio_blue_cyber: 'pants_baggy_ouro',
+    demonio_japones_jaqueta: 'pants_jogger_branca',
+    urbano_nocturno: 'pants_urbano',
+    areia_tatica: 'pants_areia'
+  };
+  return map[skinId] || 'pants_padrao';
+}
+
+function getShoesPartIdForSkin(skinId) {
+  const map = {
+    padrao: 'shoes_padrao',
+    cibernetico_garras: 'shoes_tenis_cyber',
+    tatico_azul_chinelo: 'shoes_chinelo',
+    rick_sanchez: 'shoes_rick',
+    naruto_uzumaki: 'shoes_naruto',
+    oni_samurai_cyber: 'shoes_tenis_cyber',
+    street_casual_fogo: 'shoes_chinelo',
+    demonio_blue_cyber: 'shoes_tenis_cyber',
+    demonio_japones_jaqueta: 'shoes_chinelo',
+    urbano_nocturno: 'shoes_urbano',
+    areia_tatica: 'shoes_areia'
+  };
+  return map[skinId] || 'shoes_padrao';
+}
+
+function composeAppearanceFromLoadout(loadout, skinIdHint = 'custom') {
+  const safe = loadout || {
+    head: 'hood_padrao',
+    mask: 'none',
+    shirt: 'shirt_padrao',
+    pants: 'pants_padrao',
+    shoes: 'shoes_padrao'
+  };
+
+  const headPart = findPart('head', safe.head);
+  const maskPart = findPart('mask', safe.mask);
+  const shirtPart = findPart('shirt', safe.shirt);
+  const pantsPart = findPart('pants', safe.pants);
+  const shoesPart = findPart('shoes', safe.shoes);
+
+  const shirtSrc = SKINS[(shirtPart && shirtPart.presetId) || skinIdHint] || SKINS.padrao;
+  const pantsSrc = SKINS[(pantsPart && pantsPart.presetId) || skinIdHint] || SKINS.padrao;
+  const shoesSrc = SKINS[(shoesPart && shoesPart.presetId) || skinIdHint] || SKINS.padrao;
+  const hoodSrc = headPart && headPart.presetId ? (SKINS[headPart.presetId] || SKINS.padrao) : null;
+
+  const hasPresetHood = Boolean(headPart && headPart.type === 'preset_hood');
+  const hasBlackHood = Boolean(headPart && headPart.type === 'black_hood');
+  const hasWhitePonytailRibbon = Boolean(headPart && headPart.type === 'white_ponytail_ribbon');
+
+  return {
+    id: skinIdHint || 'custom',
+    name: SKINS[skinIdHint] ? SKINS[skinIdHint].name : (shirtPart ? shirtPart.name : 'Combinação'),
+    shirtLight: shirtSrc.shirtLight,
+    shirtMid: shirtSrc.shirtMid,
+    shirtDark: shirtSrc.shirtDark,
+    shirtStyle: shirtSrc.shirtStyle || 'tank_default',
+    armStyle: shirtSrc.armStyle || 'skin',
+    hoodie: hasPresetHood,
+    hoodColor: hoodSrc ? hoodSrc.shirtMid : shirtSrc.shirtMid,
+    cordColor: hoodSrc ? hoodSrc.cordColor : shirtSrc.cordColor,
+    chestText: shirtSrc.chestText,
+    pantsDark: pantsSrc.pantsDark,
+    pantsMid: pantsSrc.pantsMid,
+    pantsStyle: pantsSrc.pantsStyle || 'default',
+    shoeType: shoesSrc.shoeType,
+    bootColor: shoesSrc.bootColor,
+    soleColor: shoesSrc.soleColor,
+    stripeColor: shoesSrc.stripeColor,
+    blackHood: hasBlackHood,
+    whitePonytailRibbon: hasWhitePonytailRibbon,
+    headType: headPart ? headPart.type : 'none',
+    maskType: maskPart ? maskPart.type : 'none'
+  };
+}
+
+function applyPresetToLoadout(skinId) {
+  const base = SKINS[skinId] || SKINS.padrao;
+  player.equippedSkinId = base.id;
+  player.loadout = {
+    head: base.headPreset || (base.hoodie ? 'hood_padrao' : 'none'),
+    mask: base.maskPreset || 'none',
+    shirt: getShirtPartIdForSkin(base.id),
+    pants: getPantsPartIdForSkin(base.id),
+    shoes: getShoesPartIdForSkin(base.id)
+  };
+}
+
+function resetLoadoutToDefault() {
+  applyPresetToLoadout('padrao');
+  lobbySystem.statusMessage = 'Visual Padrão reequipado!';
+  lobbySystem.statusTimer = 2.0;
+}
+
+function getComposedAppearance() {
+  return composeAppearanceFromLoadout(player.loadout, player.equippedSkinId);
+}
+
+function getEquippedSkin() {
+  return getComposedAppearance();
+}
+
+function rollRandomEnemyAppearance() {
+  // ~35% de chance de vir com a Skin Padrão (Adam), ~65% com skin nova ou combinação aleatória
+  if (Math.random() < 0.35) {
+    return composeAppearanceFromLoadout({
+      head: 'hood_padrao',
+      mask: 'none',
+      shirt: 'shirt_padrao',
+      pants: 'pants_padrao',
+      shoes: 'shoes_padrao'
+    }, 'padrao');
+  }
+
+  // 70% dos casos customizados usa um conjunto completo das novas skins; 30% mistura peças aleatórias
+  if (Math.random() < 0.70) {
+    const pickId = ALL_NEW_SKIN_IDS[Math.floor(Math.random() * ALL_NEW_SKIN_IDS.length)];
+    const base = SKINS[pickId] || SKINS.cibernetico_garras;
+    return composeAppearanceFromLoadout({
+      head: base.headPreset || 'none',
+      mask: base.maskPreset || 'none',
+      shirt: getShirtPartIdForSkin(base.id),
+      pants: getPantsPartIdForSkin(base.id),
+      shoes: getShoesPartIdForSkin(base.id)
+    }, base.id);
+  }
+
+  const pickRand = (arr) => arr[Math.floor(Math.random() * arr.length)].id;
+  return composeAppearanceFromLoadout({
+    head: pickRand(VAULT_PARTS.head),
+    mask: pickRand(VAULT_PARTS.mask),
+    shirt: pickRand(VAULT_PARTS.shirt),
+    pants: pickRand(VAULT_PARTS.pants),
+    shoes: pickRand(VAULT_PARTS.shoes)
+  }, 'custom');
+}
+
+// ==================== PERSONAGEM (ADAM 2D LATERAL) ====================
+const player = {
+  x: 320,
+  y: WORLD.groundY,
+  vy: 0,
+  vx: 0,
+  maxRunSpeed: 7.4,
+  jumpForce: -14.8,
+  facing: 1,
+  onGround: true,
+  runPhase: 0,
+  idlePhase: 0,
+  landSquash: 0,
+  baseMaxHp: 100,
+  maxHp: 200,
+  hp: 200,
+  alive: true,
+  equippedSkinId: 'padrao',
+  loadout: {
+    head: 'hood_padrao',
+    mask: 'none',
+    shirt: 'shirt_padrao',
+    pants: 'pants_padrao',
+    shoes: 'shoes_padrao'
+  },
+  weaponSlots: [
+    { name: 'PUNHO', ammo: '', equipped: true },
+    { name: 'M1014', ammo: '∞', equipped: false },
+    { name: 'VAZIO', ammo: '', equipped: false }
+  ],
+  activeSlot: 0,
+  m1014Equipped: false,
+  m1014DrawProgress: 0
+};
+
+let m1014HudRect = { x: 0, y: 0, w: 0, h: 0 };
+let rightSubSlotRect = { x: 0, y: 0, w: 0, h: 0 };
+let restartMatchBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+let lobbyMatchBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+let exitMatchBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+let matchSettingsBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+
+// ==================== ESTADO DA M1014 (MUNIÇÃO, RECARGA, DISPERSÃO E MIRA) ====================
+const m1014Combat = {
+  magSize: 7,
+  ammo: 7,
+  reloading: false,
+  reloadTimer: 0,
+  reloadDuration: 1.55,
+  fireCooldown: 0,
+  fireInterval: 0.24,
+  spread: 0.015,
+  minSpread: 0.015,
+  maxSpread: 0.22,
+  spreadPerShot: 0.036,
+  spreadRecoveryRate: 0.14,
+  aimAngle: 0,
+  maxAimRange: 340,
+  aimX: 0,
+  aimY: 0,
+  snappedTarget: null,
+  muzzleFlashTimer: 0,
+  lastShotAngle: 0
+};
+
+const fireStick = {
+  active: false,
+  touchId: null,
+  baseX: W - 225,
+  baseY: H - 125,
+  outerR: 62,
+  knobR: 25,
+  knobX: W - 225,
+  knobY: H - 125,
+  dirX: 1,
+  dirY: 0,
+  magnitude: 0
+};
+
+// ==================== INIMIGO ÚNICO E IA ====================
+const enemy = {
+  x: 780,
+  y: WORLD.groundY,
+  vy: 0,
+  vx: 0,
+  maxRunSpeed: 6.4,
+  jumpForce: -14.8,
+  facing: -1,
+  onGround: true,
+  runPhase: 0,
+  idlePhase: 0,
+  landSquash: 0,
+  baseMaxHp: 100,
+  maxHp: 200,
+  hp: 200,
+  alive: true,
+  appearance: null,
+  m1014Equipped: true,
+  m1014DrawProgress: 1,
+  aiDecisionTimer: 0.6,
+  aiMoveDir: -1,
+  aiBurstMode: false,
+  aiBurstTimer: 0,
+  aiAimHead: false,
+  aiSurgeActive: false,
+  aiSurgeTimer: 0,
+  aiSurgeRollTimer: 1.5
+};
+
+const enemyCombat = {
+  magSize: 7,
+  ammo: 7,
+  reloading: false,
+  reloadTimer: 0,
+  reloadDuration: 1.55,
+  fireCooldown: 0,
+  fireInterval: 0.28,
+  spread: 0.02,
+  minSpread: 0.02,
+  maxSpread: 0.22,
+  spreadPerShot: 0.036,
+  spreadRecoveryRate: 0.14,
+  aimAngle: 0,
+  muzzleFlashTimer: 0,
+  lastShotAngle: 0
+};
+
+// ==================== NÚMEROS FLUTUANTES DE DANO DO JOGADOR ====================
+const damagePopups = [];
+
+function spawnPlayerDamagePopup(amount, isHeadshot, worldX, worldY) {
+  damagePopups.push({
+    amount: Math.round(amount),
+    isHeadshot,
+    x: worldX + (Math.random() * 34 - 17),
+    y: worldY + (Math.random() * 18 - 9),
+    vy: -42 - Math.random() * 14,
+    alpha: 1,
+    life: 0,
+    maxLife: 0.75
+  });
+}
+
+function splitTotalDamageIntoPellets(totalDamage, partsCount) {
+  const count = Math.max(2, Math.min(6, partsCount));
+  const weights = [];
+  let sumWeights = 0;
+  for (let i = 0; i < count; i++) {
+    const w = 0.7 + Math.random() * 0.65;
+    weights.push(w);
+    sumWeights += w;
+  }
+  const chunks = [];
+  let allocated = 0;
+  for (let i = 0; i < count; i++) {
+    if (i === count - 1) {
+      chunks.push(Math.max(1, totalDamage - allocated));
+    } else {
+      const part = Math.max(1, Math.round((totalDamage * weights[i]) / sumWeights));
+      chunks.push(part);
+      allocated += part;
+    }
+  }
+  return chunks;
+}
+
+function updateDamagePopups(dt) {
+  for (let i = damagePopups.length - 1; i >= 0; i--) {
+    const p = damagePopups[i];
+    p.life += dt;
+    p.y += p.vy * dt;
+    p.vy *= 0.94;
+    p.alpha = Math.max(0, 1 - p.life / p.maxLife);
+    if (p.life >= p.maxLife) {
+      damagePopups.splice(i, 1);
+    }
+  }
+}
+
+function drawDamagePopups() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  for (let p of damagePopups) {
+    const sx = p.x - camera.x;
+    ctx.globalAlpha = p.alpha;
+    ctx.font = p.isHeadshot ? 'bold 21px Arial' : 'bold 18px Arial';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(15, 18, 24, 0.85)';
+    ctx.strokeText(`${p.amount}`, sx, p.y);
+    ctx.fillStyle = p.isHeadshot ? '#ff3b3b' : '#ffd43b';
+    ctx.fillText(`${p.amount}`, sx, p.y);
+  }
+  ctx.restore();
+}
+
+// ==================== PROJÉTEIS / BAGOS (PELLETS) DA M1014 ====================
+const pelletTracers = [];
+
+function spawnPelletVolley(startX, startY, centerAngle, spreadRad, pelletCount, maxDist, isPlayerShot) {
+  for (let i = 0; i < pelletCount; i++) {
+    const t = pelletCount > 1 ? (i / (pelletCount - 1)) * 2 - 1 : 0;
+    const fanOffset = t * spreadRad * 0.75 + (Math.random() * 2 - 1) * spreadRad * 0.45;
+    const ang = centerAngle + fanOffset;
+    const dist = maxDist * (0.86 + Math.random() * 0.16);
+    pelletTracers.push({
+      x1: startX,
+      y1: startY,
+      x2: startX + Math.cos(ang) * dist,
+      y2: startY + Math.sin(ang) * dist,
+      isPlayerShot,
+      life: 0,
+      maxLife: 0.12
+    });
+  }
+}
+
+function updatePelletTracers(dt) {
+  for (let i = pelletTracers.length - 1; i >= 0; i--) {
+    pelletTracers[i].life += dt;
+    if (pelletTracers[i].life >= pelletTracers[i].maxLife) {
+      pelletTracers.splice(i, 1);
+    }
+  }
+}
+
+function drawPelletTracers() {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let tr of pelletTracers) {
+    const alpha = Math.max(0, 1 - tr.life / tr.maxLife);
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.strokeStyle = tr.isPlayerShot ? '#ffe066' : '#ff8787';
+    ctx.lineWidth = tr.isPlayerShot ? 2.1 : 1.7;
+    ctx.beginPath();
+    ctx.moveTo(tr.x1 - camera.x, tr.y1);
+    ctx.lineTo(tr.x2 - camera.x, tr.y2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ==================== SISTEMA DE ROUNDS ====================
+const roundSystem = {
+  roundNumber: 1,
+  winsToWinMatch: 5,
+  playerRoundScore: 0,
+  enemyRoundScore: 0,
+  matchWinner: null,
+  roundPointAwarded: false,
+  phase: 'prep',
+  prepDuration: 5,
+  prepTimer: 5,
+  roundDuration: 300,
+  roundTimeLeft: 300,
+  roundEndTimer: 0,
+  roundEndDuration: 5.0,
+  endReason: '',
+  leftSpawnX: 160,
+  rightSpawnX: 1240,
+  prepBoxLeft: 105,
+  prepBoxRight: 1295,
+  prepBoxTop: WORLD.groundY - 190,
+  prepBoxBottom: WORLD.groundY + 12,
+  leftBarrierWidth: 165,
+  rightBarrierWidth: 165,
+  barrierHeight: 270
+};
+
+function startRound(num) {
+  roundSystem.roundNumber = num;
+  roundSystem.roundPointAwarded = false;
+  roundSystem.phase = 'prep';
+  roundSystem.prepTimer = roundSystem.prepDuration;
+  roundSystem.roundTimeLeft = roundSystem.roundDuration;
+  roundSystem.roundEndTimer = 0;
+  roundSystem.endReason = '';
+  damagePopups.length = 0;
+  pelletTracers.length = 0;
+
+  const centerArena = (roundSystem.leftSpawnX + roundSystem.rightSpawnX) * 0.5;
+  const halfSpan = 540;
+  roundSystem.leftSpawnX = centerArena - halfSpan;
+  roundSystem.rightSpawnX = centerArena + halfSpan;
+  roundSystem.prepBoxLeft = roundSystem.leftSpawnX - roundSystem.leftBarrierWidth * 0.5;
+  roundSystem.prepBoxRight = roundSystem.rightSpawnX + roundSystem.rightBarrierWidth * 0.5;
+  roundSystem.prepBoxTop = WORLD.groundY - 190;
+  roundSystem.prepBoxBottom = WORLD.groundY + 12;
+
+  player.x = roundSystem.leftSpawnX;
+  player.y = WORLD.groundY;
+  player.vy = 0;
+  player.vx = 0;
+  player.facing = 1;
+  player.onGround = true;
+  player.runPhase = 0;
+  player.idlePhase = 0;
+  player.landSquash = 0;
+  player.maxHp = player.baseMaxHp * 2;
+  player.hp = player.maxHp;
+  player.alive = true;
+
+  enemy.x = roundSystem.rightSpawnX;
+  enemy.y = WORLD.groundY;
+  enemy.vy = 0;
+  enemy.vx = 0;
+  enemy.facing = -1;
+  enemy.onGround = true;
+  enemy.runPhase = 0;
+  enemy.idlePhase = 0;
+  enemy.landSquash = 0;
+  enemy.maxHp = enemy.baseMaxHp * 2;
+  enemy.hp = enemy.maxHp;
+  enemy.alive = true;
+  enemy.appearance = rollRandomEnemyAppearance();
+  enemy.aiDecisionTimer = 0.6;
+  enemy.aiMoveDir = -1;
+  enemy.aiBurstMode = false;
+  enemy.aiBurstTimer = 0;
+  enemy.aiAimHead = false;
+  enemy.aiSurgeActive = false;
+  enemy.aiSurgeTimer = 0;
+  enemy.aiSurgeRollTimer = 1.5;
+
+  m1014Combat.ammo = m1014Combat.magSize;
+  m1014Combat.reloading = false;
+  m1014Combat.reloadTimer = 0;
+  m1014Combat.fireCooldown = 0;
+  m1014Combat.spread = m1014Combat.minSpread;
+  m1014Combat.muzzleFlashTimer = 0;
+
+  enemyCombat.ammo = enemyCombat.magSize;
+  enemyCombat.reloading = false;
+  enemyCombat.reloadTimer = 0;
+  enemyCombat.fireCooldown = 0;
+  enemyCombat.spread = enemyCombat.minSpread;
+  enemyCombat.muzzleFlashTimer = 0;
+
+  camera.x = Math.max(0, player.x - W * 0.22);
+}
+
+function resetMatch() {
+  roundSystem.playerRoundScore = 0;
+  roundSystem.enemyRoundScore = 0;
+  roundSystem.matchWinner = null;
+  fireStick.active = false;
+  fireStick.touchId = null;
+  fireStick.knobX = fireStick.baseX;
+  fireStick.knobY = fireStick.baseY;
+  fireStick.magnitude = 0;
+  startRound(1);
+}
+
+function exitMatchToLobby() {
+  fireStick.active = false;
+  fireStick.touchId = null;
+  fireStick.knobX = fireStick.baseX;
+  fireStick.knobY = fireStick.baseY;
+  fireStick.magnitude = 0;
+  joystick.active = false;
+  joystick.touchId = null;
+  joystick.valueX = 0;
+  joystick.knobX = joystick.baseX;
+  joystick.knobY = joystick.baseY;
+  jumpBtn.pressed = false;
+  jumpBtn.touchId = null;
+  enemy.aiBurstMode = false;
+  enemy.aiSurgeActive = false;
+  settingsState.open = false;
+  lobbySystem.screen = 'lobby';
+  camera.x = 0;
+}
+
+function enterMatchFromLobby() {
+  requestGameFullscreen();
+  settingsState.open = false;
+  lobbySystem.screen = 'match';
+  resetMatch();
+}
+
+function checkMatchWinner() {
+  if (roundSystem.playerRoundScore >= roundSystem.winsToWinMatch) {
+    roundSystem.matchWinner = 'player';
+    roundSystem.phase = 'match_end';
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+    awardCoins(100, 'BOOYAH');
+    return true;
+  }
+  if (roundSystem.enemyRoundScore >= roundSystem.winsToWinMatch) {
+    roundSystem.matchWinner = 'enemy';
+    roundSystem.phase = 'match_end';
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+    return true;
+  }
+  return false;
+}
+
+startRound(1);
+
+function startM1014Draw() {
+  if (!player.m1014Equipped) {
+    player.weaponSlots[0] = { name: 'M1014', ammo: '∞', equipped: true };
+    player.weaponSlots[1] = { name: 'VAZIO', ammo: '', equipped: false };
+    player.weaponSlots[2] = { name: 'PUNHO', ammo: '', equipped: false };
+    player.activeSlot = 0;
+    player.m1014Equipped = true;
+    player.m1014DrawProgress = 0.01;
+    if (m1014Combat.ammo <= 0) {
+      m1014Combat.ammo = m1014Combat.magSize;
+      m1014Combat.reloading = false;
+      m1014Combat.reloadTimer = 0;
+    }
+  }
+}
+
+function swapFromRightSubSlot() {
+  if (player.m1014Equipped && player.weaponSlots[2].name === 'PUNHO') {
+    player.weaponSlots[0] = { name: 'PUNHO', ammo: '', equipped: true };
+    player.weaponSlots[1] = { name: 'M1014', ammo: '∞', equipped: false };
+    player.weaponSlots[2] = { name: 'VAZIO', ammo: '', equipped: false };
+    player.activeSlot = 0;
+    player.m1014Equipped = false;
+    player.m1014DrawProgress = 0;
+    fireStick.active = false;
+    fireStick.touchId = null;
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+    fireStick.magnitude = 0;
+  }
+}
+
+// ==================== CONTROLES (ANALÓGICO + BOTÃO DE PULO + TECLADO) ====================
+const joystick = {
+  active: false,
+  touchId: null,
+  baseX: 165,
+  baseY: H - 125,
+  outerR: 68,
+  knobR: 28,
+  knobX: 165,
+  knobY: H - 125,
+  valueX: 0
+};
+
+const jumpBtn = {
+  x: W - 155,
+  y: H * 0.56,
+  r: 54,
+  pressed: false,
+  touchId: null
+};
+
+const keys = { left: false, right: false, up: false };
+
+function updateUIPositions() {
+  joystick.baseX = 165;
+  joystick.baseY = H - 125;
+  if (!joystick.active) {
+    joystick.knobX = joystick.baseX;
+    joystick.knobY = joystick.baseY;
+  }
+  jumpBtn.x = W - 155;
+  jumpBtn.y = H * 0.44;
+  fireStick.baseX = W - 225;
+  fireStick.baseY = H - 125;
+  if (!fireStick.active) {
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+  }
+}
+
+// ==================== RENDERIZAÇÃO DO CENÁRIO ====================
+function drawWorld() {
+  const sky = ctx.createLinearGradient(0, 0, 0, WORLD.groundY);
+  sky.addColorStop(0, '#6ba4d9');
+  sky.addColorStop(0.65, '#9ec8eb');
+  sky.addColorStop(1, '#cbe3f5');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, WORLD.groundY);
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  for (let i = 0; i < 6; i++) {
+    const cx = ((i * 380 - camera.x * 0.12) % (W + 300) + (W + 300)) % (W + 300) - 150;
+    const cy = 90 + (i % 3) * 45;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+    ctx.arc(cx + 30, cy - 8, 42, 0, Math.PI * 2);
+    ctx.arc(cx + 68, cy, 32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.save();
+  ctx.translate(-camera.x, 0);
+
+  const visibleStart = camera.x - 100;
+  const visibleEnd = camera.x + W + 100;
+
+  const dirtGrad = ctx.createLinearGradient(0, WORLD.groundY, 0, H);
+  dirtGrad.addColorStop(0, '#6e472b');
+  dirtGrad.addColorStop(0.25, '#593720');
+  dirtGrad.addColorStop(1, '#3b2313');
+  ctx.fillStyle = dirtGrad;
+  ctx.fillRect(visibleStart, WORLD.groundY, W + 200, H - WORLD.groundY);
+
+  ctx.fillStyle = '#472b18';
+  const step = 48;
+  const startGrid = Math.floor(visibleStart / step) * step;
+  for (let gx = startGrid; gx < visibleEnd; gx += step) {
+    const hash = Math.abs(Math.sin(gx * 12.9898));
+    ctx.fillRect(gx + 10, WORLD.groundY + 24 + (hash * 60), 6, 4);
+    ctx.fillRect(gx + 28, WORLD.groundY + 55 + ((1 - hash) * 50), 8, 5);
+  }
+
+  for (let s of stones) {
+    if (s.x < visibleStart || s.x > visibleEnd) continue;
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    ctx.fillStyle = s.shade;
+    ctx.strokeStyle = '#2c2f36';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s.rx, s.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.beginPath();
+    ctx.ellipse(-s.rx * 0.2, -s.ry * 0.3, s.rx * 0.5, s.ry * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  for (let i = -10; i < 90; i++) {
+    const rx = i * 290 + 140;
+    if (rx < visibleStart || rx > visibleEnd) continue;
+    ctx.fillStyle = '#676d78';
+    ctx.strokeStyle = '#292c33';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(rx - 14, WORLD.groundY + 2);
+    ctx.lineTo(rx - 9, WORLD.groundY - 9);
+    ctx.lineTo(rx + 4, WORLD.groundY - 11);
+    ctx.lineTo(rx + 15, WORLD.groundY + 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#2d8527';
+  ctx.fillRect(visibleStart, WORLD.groundY - 4, W + 200, 14);
+  ctx.fillStyle = '#3ea836';
+  ctx.fillRect(visibleStart, WORLD.groundY - 4, W + 200, 5);
+
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = 'round';
+  for (let g of grassBlades) {
+    if (g.x < visibleStart || g.x > visibleEnd) continue;
+    const wind = Math.sin(WORLD.time * 2.4 + g.phase) * 3.2;
+    ctx.strokeStyle = g.color;
+    ctx.beginPath();
+    ctx.moveTo(g.x, WORLD.groundY - 2);
+    ctx.quadraticCurveTo(
+      g.x + g.lean * 0.4,
+      WORLD.groundY - g.h * 0.5,
+      g.x + g.lean + wind,
+      WORLD.groundY - g.h
+    );
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ==================== BARREIRAS VERTICAIS DE PREPARAÇÃO (5 SEGUNDOS) ====================
+function drawSingleVerticalBarrier(x, y, w, h) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  const pulse = 0.5 + 0.5 * Math.sin(WORLD.time * 5);
+  const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+  bgGrad.addColorStop(0, `rgba(220, 25, 35, ${0.15 + pulse * 0.06})`);
+  bgGrad.addColorStop(0.5, `rgba(255, 55, 65, ${0.24 + pulse * 0.08})`);
+  bgGrad.addColorStop(1, `rgba(150, 10, 20, ${0.16 + pulse * 0.06})`);
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(x, y, w, h);
+
+  const waveShades = [
+    'rgba(255, 90, 100, 0.36)',
+    'rgba(235, 30, 45, 0.30)',
+    'rgba(255, 130, 135, 0.25)',
+    'rgba(180, 15, 28, 0.28)'
+  ];
+
+  for (let i = 0; i < 4; i++) {
+    const wavePeriod = 120;
+    const shift = ((WORLD.time * (95 + i * 22) + i * 48) % wavePeriod) - wavePeriod;
+    ctx.strokeStyle = waveShades[i];
+    ctx.lineWidth = 3.5 + (i % 2) * 1.5;
+    ctx.beginPath();
+    for (let wy = y - wavePeriod; wy <= y + h + wavePeriod; wy += 16) {
+      const waveX = x + w * (0.2 + i * 0.2) + Math.sin((wy + shift) * 0.045 + WORLD.time * 4 + i) * 12;
+      if (wy === y - wavePeriod) ctx.moveTo(waveX, wy);
+      else ctx.lineTo(waveX, wy);
+    }
+    ctx.stroke();
+  }
+
+  for (let b = 0; b < 2; b++) {
+    const bandY = y + (((WORLD.time * 120 + b * 140) % (h + 80)) - 40);
+    const bandGrad = ctx.createLinearGradient(x, bandY - 18, x, bandY + 18);
+    bandGrad.addColorStop(0, 'rgba(255, 40, 50, 0)');
+    bandGrad.addColorStop(0.5, 'rgba(255, 110, 115, 0.28)');
+    bandGrad.addColorStop(1, 'rgba(255, 40, 50, 0)');
+    ctx.fillStyle = bandGrad;
+    ctx.fillRect(x, bandY - 18, w, 36);
+  }
+
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = `rgba(255, 70, 80, ${0.75 + pulse * 0.22})`;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+function drawRoundPrepBox() {
+  if (roundSystem.phase !== 'prep') return;
+
+  const h = roundSystem.barrierHeight;
+  const y = roundSystem.prepBoxBottom - h;
+
+  const leftW = roundSystem.leftBarrierWidth;
+  const leftX = roundSystem.leftSpawnX - leftW * 0.5 - camera.x;
+  drawSingleVerticalBarrier(leftX, y, leftW, h);
+
+  const rightW = roundSystem.rightBarrierWidth;
+  const rightX = roundSystem.rightSpawnX - rightW * 0.5 - camera.x;
+  drawSingleVerticalBarrier(rightX, y, rightW, h);
+}
+
+// ==================== DESENHO DETALHADO DA M1014 ====================
+function drawM1014(x, y, scale, angle) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+
+  const gunBlack = '#1b1d21';
+  const gunDark = '#111316';
+  const gunHighlight = '#3b4048';
+  const gunMid = '#26292f';
+
+  ctx.fillStyle = gunMid;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(-56, -2, 26, 4);
+  ctx.strokeRect(-56, -2, 26, 4);
+
+  ctx.fillStyle = gunBlack;
+  ctx.beginPath();
+  ctx.moveTo(-66, -11);
+  ctx.lineTo(-34, -4);
+  ctx.lineTo(-34, 1);
+  ctx.lineTo(-56, 3);
+  ctx.lineTo(-56, 13);
+  ctx.lineTo(-66, 15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#0d0f12';
+  ctx.fillRect(-62, 3, 4, 8);
+
+  ctx.fillStyle = gunBlack;
+  ctx.beginPath();
+  ctx.moveTo(-32, 1);
+  ctx.lineTo(-20, 1);
+  ctx.lineTo(-17, 17);
+  ctx.lineTo(-28, 18);
+  ctx.quadraticCurveTo(-31, 10, -32, 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = gunHighlight;
+  ctx.lineWidth = 1;
+  for (let ry = 4; ry <= 14; ry += 2.5) {
+    ctx.beginPath();
+    ctx.moveTo(-28, ry);
+    ctx.lineTo(-21, ry);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-19, 3);
+  ctx.lineTo(-10, 3);
+  ctx.quadraticCurveTo(-10, 9, -18, 9);
+  ctx.fillStyle = gunHighlight;
+  ctx.fillRect(-16, 4, 2, 4);
+  ctx.stroke();
+
+  ctx.fillStyle = gunBlack;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(-33, -7, 36, 10, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = gunMid;
+  ctx.fillRect(-26, -10, 26, 3);
+  ctx.fillStyle = gunDark;
+  for (let rx = -24; rx <= -2; rx += 4) {
+    ctx.fillRect(rx, -10, 2, 2);
+  }
+
+  ctx.fillStyle = gunBlack;
+  ctx.beginPath();
+  ctx.moveTo(-29, -7);
+  ctx.lineTo(-27, -13);
+  ctx.lineTo(-23, -13);
+  ctx.lineTo(-22, -7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(56, -7);
+  ctx.lineTo(58, -13);
+  ctx.lineTo(62, -13);
+  ctx.lineTo(63, -6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = gunHighlight;
+  ctx.fillRect(-17, -4.5, 11, 3.5);
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-17, -4.5, 11, 3.5);
+
+  ctx.fillStyle = gunBlack;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(3, -3, 28, 8, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = gunHighlight;
+  ctx.lineWidth = 1;
+  for (let hx = 6; hx <= 28; hx += 3) {
+    ctx.beginPath();
+    ctx.moveTo(hx, -1.5);
+    ctx.lineTo(hx, 3.5);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = gunMid;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(3, -6.5, 62, 3.5);
+  ctx.strokeRect(3, -6.5, 62, 3.5);
+
+  ctx.fillStyle = gunHighlight;
+  ctx.fillRect(6, -5.8, 56, 1.1);
+
+  ctx.fillStyle = gunBlack;
+  ctx.fillRect(31, 2.5, 31, 3.2);
+  ctx.strokeRect(31, 2.5, 31, 3.2);
+
+  ctx.fillStyle = gunMid;
+  ctx.fillRect(45, -7, 3, 13);
+  ctx.strokeRect(45, -7, 3, 13);
+  ctx.fillRect(62, -7.5, 4.5, 14);
+  ctx.strokeRect(62, -7.5, 4.5, 14);
+
+  ctx.restore();
+}
+
+// ==================== DESENHO ARTICULADO DO PERSONAGEM (2D LATERAL + GEOMETRIAS 360°) ====================
+function drawLimbSegment(x1, y1, angle, length, rTop, rBottom, fillColor, strokeColor) {
+  const x2 = x1 + Math.cos(angle) * length;
+  const y2 = y1 + Math.sin(angle) * length;
+  const perp = angle + Math.PI / 2;
+
+  ctx.fillStyle = fillColor;
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 2;
+
+  ctx.beginPath();
+  ctx.moveTo(x1 + Math.cos(perp) * rTop, y1 + Math.sin(perp) * rTop);
+  ctx.lineTo(x2 + Math.cos(perp) * rBottom, y2 + Math.sin(perp) * rBottom);
+  ctx.arc(x2, y2, rBottom, perp, perp + Math.PI);
+  ctx.lineTo(x1 - Math.cos(perp) * rTop, y1 - Math.sin(perp) * rTop);
+  ctx.arc(x1, y1, rTop, perp + Math.PI, perp);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  return { x: x2, y: y2 };
+}
+
+function drawProfileHeadgearOverlay(headType, outline) {
+  if (!headType || headType === 'none' || headType === 'preset_hood') return;
+  ctx.save();
+
+  if (headType === 'cyber_white_bandana') {
+    // Cabelo branco espetado + bandana preta com fita amarela longa esvoaçando atrás
+    ctx.fillStyle = '#f1f5f9';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-10, -6);
+    ctx.lineTo(-14, -13);
+    ctx.lineTo(-7, -12);
+    ctx.lineTo(-5, -19);
+    ctx.lineTo(1, -14);
+    ctx.lineTo(6, -18);
+    ctx.lineTo(8, -12);
+    ctx.lineTo(13, -10);
+    ctx.lineTo(9, -6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Faixa/bandana preta na testa
+    ctx.fillStyle = '#14161a';
+    ctx.fillRect(-9, -8.5, 19, 3.6);
+    ctx.strokeRect(-9, -8.5, 19, 3.6);
+
+    // Fita amarela dupla esvoaçando atrás
+    const wave = Math.sin(WORLD.time * 6) * 3.5;
+    ctx.strokeStyle = '#f59f00';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-9, -7);
+    ctx.quadraticCurveTo(-18, -3 + wave, -24, 5 + wave * 1.2);
+    ctx.moveTo(-9, -6);
+    ctx.quadraticCurveTo(-16, 1 - wave * 0.5, -20, 9 - wave);
+    ctx.stroke();
+  } else if (headType === 'cap_blue_backwards') {
+    // Boné azul-marinho virado para trás
+    ctx.fillStyle = '#1e3a8a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, -6, 10, Math.PI, 0);
+    ctx.lineTo(10, -5);
+    ctx.lineTo(-10, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Aba do boné apontando para trás
+    ctx.fillStyle = '#172554';
+    ctx.beginPath();
+    ctx.moveTo(-9, -6);
+    ctx.lineTo(-19, -4);
+    ctx.lineTo(-18, -1.5);
+    ctx.lineTo(-8, -3.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (headType === 'rick_hair') {
+    // Cabelo azul-claro espetado em várias pontas ao redor da cabeça (Rick Sanchez)
+    ctx.fillStyle = '#7dd3fc';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(-9, 3);
+    ctx.lineTo(-18, 1);
+    ctx.lineTo(-12, -4);
+    ctx.lineTo(-19, -10);
+    ctx.lineTo(-10, -11);
+    ctx.lineTo(-11, -20);
+    ctx.lineTo(-3, -15);
+    ctx.lineTo(3, -22);
+    ctx.lineTo(7, -14);
+    ctx.lineTo(14, -16);
+    ctx.lineTo(9, -8);
+    ctx.quadraticCurveTo(0, -10, -7, -6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (headType === 'naruto_headband') {
+    // Cabelo loiro espetado + bandana ninja preta com placa metálica e pontas atrás
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(-10, -5);
+    ctx.lineTo(-16, -10);
+    ctx.lineTo(-10, -12);
+    ctx.lineTo(-12, -19);
+    ctx.lineTo(-4, -15);
+    ctx.lineTo(1, -21);
+    ctx.lineTo(5, -14);
+    ctx.lineTo(12, -16);
+    ctx.lineTo(10, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Faixa preta da bandana ninja
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(-9.5, -8.5, 19.5, 4.2);
+    ctx.strokeRect(-9.5, -8.5, 19.5, 4.2);
+
+    // Placa metálica frontal
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(3.5, -8.2, 6.2, 3.6);
+    ctx.strokeRect(3.5, -8.2, 6.2, 3.6);
+
+    // Pontas da bandana atrás
+    const wave = Math.sin(WORLD.time * 5.5) * 2.5;
+    ctx.strokeStyle = '#18181b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-9.5, -6.5);
+    ctx.lineTo(-18, -2 + wave);
+    ctx.moveTo(-9.5, -6);
+    ctx.lineTo(-16, 3 - wave);
+    ctx.stroke();
+  } else if (headType === 'oni_hair_bun') {
+    // Cabelo escuro com coque preso atrás + chifre Oni curvado
+    ctx.fillStyle = '#18181b';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, -6, 9.8, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-12, -9, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Chifre Oni curvado para cima
+    ctx.fillStyle = '#e7e5e4';
+    ctx.beginPath();
+    ctx.moveTo(4, -9);
+    ctx.quadraticCurveTo(11, -15, 9, -21);
+    ctx.quadraticCurveTo(5, -16, 1, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (headType === 'cap_black_gold_f') {
+    // Boné preto com aba frontal e detalhe "F" dourado
+    ctx.fillStyle = '#141519';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, -6, 10, Math.PI, 0);
+    ctx.lineTo(16, -4.5);
+    ctx.lineTo(15, -2.5);
+    ctx.lineTo(-10, -4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#f59f00';
+    ctx.font = 'bold 6px Arial';
+    ctx.fillText('F', 6, -6.5);
+  } else if (headType === 'cyber_blue_helmet') {
+    // Capacete cibernético azul-marinho fechado com faixa traseira
+    ctx.fillStyle = '#1e3a8a';
+    ctx.strokeStyle = '#090d16';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(1, -2, 11.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Faixa traseira azul
+    const wave = Math.sin(WORLD.time * 5.5) * 2.5;
+    ctx.strokeStyle = '#1d4ed8';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-9, -4);
+    ctx.lineTo(-18, 1 + wave);
+    ctx.stroke();
+  } else if (headType === 'black_hood') {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-11, 18);
+    ctx.quadraticCurveTo(-13, -14, 0, -16);
+    ctx.quadraticCurveTo(10, -16, 11, -5);
+    ctx.lineTo(7.5, -4);
+    ctx.quadraticCurveTo(6, -12, -1, -12);
+    ctx.quadraticCurveTo(-8, -11, -7.5, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawProfileMaskOverlay(maskType, outline) {
+  if (!maskType || maskType === 'none') return;
+
+  ctx.save();
+  if (maskType === 'mask_glasses_black') {
+    // Máscara facial preta + óculos escuros futuristas
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-7, -1);
+    ctx.lineTo(11, 0);
+    ctx.lineTo(9.5, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Óculos escuros
+    ctx.fillStyle = '#090b10';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(2, -5.5, 8.5, 4.2, 1.5);
+    ctx.fill();
+    ctx.stroke();
+  } else if (maskType === 'mask_black_scar') {
+    // Máscara preta tática + cicatriz azul brilhante no olho
+    ctx.fillStyle = '#12141a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-7, -1);
+    ctx.lineTo(11, 0.5);
+    ctx.lineTo(9.5, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cicatriz azul brilhante vertical no olho
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(6.2, -6.5);
+    ctx.lineTo(5.8, 1.2);
+    ctx.stroke();
+  } else if (maskType === 'rick_unibrow') {
+    // Monocelha azul-clara e olho expressivo do Rick Sanchez
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(6.5, -2.5, 2.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(7.1, -2.5, 1.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Monocelha azul-clara grossa
+    ctx.fillStyle = '#7dd3fc';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.1;
+    ctx.fillRect(3, -6.5, 7, 2.2);
+    ctx.strokeRect(3, -6.5, 7, 2.2);
+  } else if (maskType === 'naruto_whiskers') {
+    // 3 marquinhas de bigode de raposa na bochecha
+    ctx.strokeStyle = '#451a03';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(2.5, 1.5); ctx.lineTo(7.5, 1.2);
+    ctx.moveTo(2.5, 3.5); ctx.lineTo(7.5, 3.5);
+    ctx.moveTo(2.8, 5.5); ctx.lineTo(7.2, 5.8);
+    ctx.stroke();
+  } else if (maskType === 'oni_mask_red') {
+    // Máscara Oni vermelha demoníaca com presas brancas e olhos dourados
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-7, -7);
+    ctx.quadraticCurveTo(6, -10, 10, -3);
+    ctx.lineTo(12, 2);
+    ctx.lineTo(10, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Olho brilhante dourado
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.ellipse(6.5, -2.8, 2.3, 1.3, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Presas brancas Oni
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(6.5, 5.5);
+    ctx.lineTo(8.5, 2.5);
+    ctx.lineTo(9.2, 6.2);
+    ctx.closePath();
+    ctx.fill();
+  } else if (maskType === 'cyber_blue_visor') {
+    // Visor azul-ciano brilhante no capacete cibernético
+    ctx.fillStyle = '#00e5ff';
+    ctx.strokeStyle = '#082f49';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(3, -5);
+    ctx.lineTo(11.5, -3.5);
+    ctx.lineTo(10.5, 0.5);
+    ctx.lineTo(3, -1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (maskType === 'bandana_symbols') {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-8, -1);
+    ctx.lineTo(10.5, 0);
+    ctx.lineTo(9.5, 10);
+    ctx.lineTo(7, 19);
+    ctx.lineTo(-6, 19);
+    ctx.quadraticCurveTo(-8, 11, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    const pts = [
+      [-4, 2], [2, 2], [7, 2.5],
+      [-2, 6], [4.5, 6.5], [1, 9],
+      [-3.5, 13.5], [2.5, 14], [-1, 17]
+    ];
+    for (let i = 0; i < pts.length; i++) {
+      const [sx, sy] = pts[i];
+      if (i % 3 === 0) {
+        ctx.beginPath();
+        ctx.moveTo(sx - 1.6, sy); ctx.lineTo(sx + 1.6, sy);
+        ctx.moveTo(sx, sy - 1.6); ctx.lineTo(sx, sy + 1.6);
+        ctx.stroke();
+      } else if (i % 3 === 1) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 1.6);
+        ctx.lineTo(sx + 1.6, sy);
+        ctx.lineTo(sx, sy + 1.6);
+        ctx.lineTo(sx - 1.6, sy);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+  } else if (maskType === 'mask_nose_dot') {
+    ctx.fillStyle = '#121417';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-7, -2);
+    ctx.lineTo(11.5, 0.5);
+    ctx.lineTo(9.5, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(9.8, 0.8, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (maskType === 'mask_red_dark_eyes') {
+    ctx.fillStyle = '#c9182b';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-8, -8);
+    ctx.quadraticCurveTo(6, -11, 9.5, -4);
+    ctx.lineTo(12, 1);
+    ctx.lineTo(9.5, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 140, 150, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-4, -7);
+    ctx.lineTo(6, -7);
+    ctx.stroke();
+
+    ctx.fillStyle = '#070b14';
+    ctx.strokeStyle = '#0d1b38';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(1.5, -5.5, 8.5, 5.2, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#12264d';
+    ctx.beginPath();
+    ctx.ellipse(6.3, -2.8, 2.5, 1.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCharacter2D(actor, combatState, isAimingOrFiring, skinOverride = null) {
+  ctx.save();
+  const screenX = actor.x - camera.x;
+  ctx.translate(screenX, actor.y);
+
+  const distFromGround = Math.max(0, WORLD.groundY - actor.y);
+  const shadowScale = Math.max(0.45, 1 - distFromGround / 260);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(0, distFromGround + 2, 26 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (!actor.alive) {
+    ctx.globalAlpha = 0.45;
+  }
+
+  ctx.scale(actor.facing, 1);
+
+  const isRunning = actor.onGround && Math.abs(actor.vx) > 0.35;
+  const isJumping = !actor.onGround;
+
+  let bodyLean = 0.04;
+  let hipOffsetY = 0;
+
+  let rThigh = Math.PI / 2, rKnee = 0.08;
+  let lThigh = Math.PI / 2, lKnee = 0.08;
+  let rShoulder = Math.PI / 2 + 0.06, rElbow = -0.18;
+  let lShoulder = Math.PI / 2 - 0.06, lElbow = -0.18;
+
+  if (isJumping) {
+    bodyLean = 0.14;
+    if (actor.vy < 0) {
+      rThigh = Math.PI / 2 - 0.72;
+      rKnee = 1.15;
+      lThigh = Math.PI / 2 + 0.32;
+      lKnee = 0.45;
+      rShoulder = Math.PI / 2 + 0.75;
+      rElbow = -0.85;
+      lShoulder = Math.PI / 2 - 0.95;
+      lElbow = -0.75;
+    } else {
+      rThigh = Math.PI / 2 - 0.42;
+      rKnee = 0.65;
+      lThigh = Math.PI / 2 + 0.15;
+      lKnee = 0.35;
+      rShoulder = Math.PI / 2 + 0.55;
+      rElbow = -0.45;
+      lShoulder = Math.PI / 2 - 0.65;
+      lElbow = -0.45;
+    }
+  } else if (isRunning) {
+    const t = actor.runPhase;
+    bodyLean = 0.24;
+    hipOffsetY = -Math.abs(Math.sin(t)) * 6 + 2;
+
+    const swingR = Math.sin(t);
+    rThigh = Math.PI / 2 - swingR * 0.88;
+    rKnee = swingR > 0 ? 0.25 + (1 - swingR) * 0.4 : 0.35 + Math.abs(swingR) * 1.15;
+
+    const swingL = Math.sin(t + Math.PI);
+    lThigh = Math.PI / 2 - swingL * 0.88;
+    lKnee = swingL > 0 ? 0.25 + (1 - swingL) * 0.4 : 0.35 + Math.abs(swingL) * 1.15;
+
+    rShoulder = Math.PI / 2 + swingR * 0.85;
+    rElbow = -1.15 - Math.max(0, -swingR) * 0.35;
+
+    lShoulder = Math.PI / 2 + swingL * 0.85;
+    lElbow = -1.15 - Math.max(0, -swingL) * 0.35;
+  } else {
+    const breath = Math.sin(actor.idlePhase);
+    hipOffsetY = actor.landSquash * 5 + breath * 0.8;
+    bodyLean = 0.03 + breath * 0.012;
+    rShoulder = Math.PI / 2 + 0.05 + breath * 0.03;
+    rElbow = -0.16;
+    lShoulder = Math.PI / 2 - 0.05 - breath * 0.03;
+    lElbow = -0.16;
+  }
+
+  const isDrawingM1014 = actor.m1014Equipped && actor.m1014DrawProgress > 0 && actor.m1014DrawProgress < 1;
+  const isArmedM1014 = actor.m1014Equipped && actor.m1014DrawProgress >= 1;
+  const aimingNow = isArmedM1014 && isAimingOrFiring;
+
+  let m1014Pose = null;
+
+  if (isDrawingM1014) {
+    const p = actor.m1014DrawProgress;
+    if (p < 0.5) {
+      const k = p / 0.5;
+      if (k < 0.55) {
+        const f = k / 0.55;
+        rShoulder = 0.25 - f * 1.95;
+        rElbow = -0.75 + f * 0.55;
+      } else {
+        const b = (k - 0.55) / 0.45;
+        rShoulder = -1.7 - b * 1.45;
+        rElbow = -0.2 - b * 1.25;
+      }
+      lShoulder = Math.PI / 2 - k * 0.35;
+      lElbow = -0.22 - k * 0.2;
+      m1014Pose = null;
+    } else {
+      const k = (p - 0.5) / 0.5;
+      const ease = 1 - Math.pow(1 - k, 2.2);
+      const arcLift = Math.sin(k * Math.PI) * 0.35;
+      rShoulder = -3.15 * (1 - ease) + (0.98 - arcLift) * ease;
+      rElbow = -1.45 * (1 - ease) - 0.44 * ease;
+      lShoulder = (Math.PI / 2 - 0.35) * (1 - ease) + (1.18 - arcLift * 0.6) * ease;
+      lElbow = -0.42 * (1 - ease) - 0.32 * ease;
+
+      const rShAngle = rShoulder - bodyLean;
+      const rElAngle = rShAngle + rElbow;
+      const rElX = 1 + Math.cos(rShAngle) * 24;
+      const rElY = -40 + Math.sin(rShAngle) * 24;
+      const rHandX = rElX + Math.cos(rElAngle) * 26;
+      const rHandY = rElY + Math.sin(rElAngle) * 26;
+
+      const overHeadArc = Math.sin(k * Math.PI);
+      const finalX = 29;
+      const finalY = -14;
+      const finalAngle = 0.34;
+
+      m1014Pose = {
+        x: rHandX * (1 - ease) + finalX * ease + overHeadArc * 6,
+        y: Math.min(rHandY, -82 * overHeadArc) * (1 - ease * 0.7) + finalY * ease - overHeadArc * 24,
+        angle: (-1.8 * (1 - ease) + finalAngle * ease) - overHeadArc * 0.55,
+        scale: 0.5
+      };
+    }
+  } else if (aimingNow) {
+    const kickback = combatState.muzzleFlashTimer > 0 ? -5 * (combatState.muzzleFlashTimer / 0.08) : 0;
+    const kickAngle = combatState.muzzleFlashTimer > 0 ? -0.14 * (combatState.muzzleFlashTimer / 0.08) : 0;
+    const aimAng = combatState.aimAngle;
+
+    rShoulder = aimAng + bodyLean - 0.04;
+    rElbow = -0.06;
+    lShoulder = aimAng + bodyLean + 0.05;
+    lElbow = -0.08;
+
+    const gunOriginX = 22 + kickback;
+    const gunOriginY = -36;
+    m1014Pose = {
+      x: gunOriginX + Math.cos(aimAng) * 14,
+      y: gunOriginY + Math.sin(aimAng) * 14,
+      angle: aimAng + kickAngle,
+      scale: 0.5
+    };
+  } else if (isArmedM1014) {
+    const breatheHold = isRunning ? Math.sin(actor.runPhase) * 0.03 : Math.sin(actor.idlePhase) * 0.015;
+    rShoulder = 0.98 + breatheHold;
+    rElbow = -0.44;
+    lShoulder = 1.18 + breatheHold;
+    lElbow = -0.32;
+
+    m1014Pose = {
+      x: 29,
+      y: -14 + breatheHold * 16,
+      angle: 0.34 + breatheHold,
+      scale: 0.5
+    };
+  }
+
+  const activeSkin = skinOverride || SKINS.padrao;
+  const isRick = activeSkin.headType === 'rick_hair' || activeSkin.shirtStyle === 'lab_coat';
+
+  const skinBase = isRick ? '#cbd5c0' : '#b87d5b';
+  const skinShadow = isRick ? '#a3b199' : '#966143';
+  const shirtLight = activeSkin.shirtLight;
+  const shirtMid = activeSkin.shirtMid;
+  const shirtDark = activeSkin.shirtDark;
+  const pantsDark = activeSkin.pantsDark;
+  const pantsMid = activeSkin.pantsMid;
+  const bootColor = activeSkin.bootColor;
+  const hairBrown = '#694933';
+  const hairFade = '#3a2b20';
+  const outline = '#171412';
+
+  const hipX = 0;
+  const hipY = -72 + hipOffsetY;
+
+  // Pernas articuladas com detalhes de calça e calçado exclusivos
+  const drawLeg = (thighAngle, kneeBend, isBack) => {
+    const pColor = isBack ? pantsDark : pantsMid;
+    const knee = drawLimbSegment(hipX, hipY, thighAngle, 31, 9.5, 7.5, pColor, outline);
+    const shinAngle = thighAngle + kneeBend;
+    const ankle = drawLimbSegment(knee.x, knee.y, shinAngle, 26, 7.2, 6, pColor, outline);
+
+    // Detalhes específicos da calça
+    if (!isBack) {
+      if (activeSkin.pantsStyle === 'baggy_gold_pouch') {
+        // Estampa dourada na coxa e detalhe branco na barra
+        ctx.save();
+        ctx.translate(hipX + Math.cos(thighAngle) * 14, hipY + Math.sin(thighAngle) * 14);
+        ctx.rotate(thighAngle - Math.PI / 2);
+        ctx.fillStyle = '#eab308';
+        ctx.beginPath();
+        ctx.moveTo(0, -6); ctx.lineTo(4, 2); ctx.lineTo(0, 7); ctx.lineTo(-4, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(ankle.x, ankle.y);
+        ctx.rotate(shinAngle - Math.PI / 2);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(-5, -14, 10, 4);
+        ctx.restore();
+      } else if (activeSkin.pantsStyle === 'tactical_red_straps') {
+        // Alças/tiras vermelhas penduradas na lateral da calça tática
+        ctx.save();
+        ctx.translate(hipX + Math.cos(thighAngle) * 12, hipY + Math.sin(thighAngle) * 12);
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(-4, -4);
+        ctx.quadraticCurveTo(2, 6, -3, 15);
+        ctx.stroke();
+        ctx.restore();
+      } else if (activeSkin.pantsStyle === 'shinobi_orange_bandage') {
+        // Bandagem branca e bolsa porta-shuriken na coxa direita
+        ctx.save();
+        ctx.translate(hipX + Math.cos(thighAngle) * 16, hipY + Math.sin(thighAngle) * 16);
+        ctx.rotate(thighAngle - Math.PI / 2);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(-8.5, -4, 17, 7);
+        ctx.fillStyle = '#18181b';
+        ctx.fillRect(4, -5, 6, 9);
+        ctx.restore();
+      } else if (activeSkin.pantsStyle === 'street_teal_side') {
+        // Estampa lateral branca e azul-turquesa
+        ctx.save();
+        ctx.translate(knee.x, knee.y);
+        ctx.rotate(shinAngle - Math.PI / 2);
+        ctx.fillStyle = '#2dd4bf';
+        ctx.fillRect(-4, -10, 8, 16);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-2, -6, 4, 8);
+        ctx.restore();
+      } else if (activeSkin.pantsStyle === 'jogger_white_side') {
+        // Detalhe branco na lateral da calça jogger
+        ctx.save();
+        ctx.translate(knee.x, knee.y);
+        ctx.rotate(shinAngle - Math.PI / 2);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(-3.5, -12, 7, 18);
+        ctx.restore();
+      }
+    }
+
+    // Calçado específico
+    ctx.save();
+    ctx.translate(ankle.x, ankle.y);
+    ctx.rotate(shinAngle - Math.PI / 2);
+
+    ctx.fillStyle = bootColor;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2;
+
+    if (activeSkin.shoeType === 'flip_flop') {
+      // Chinelo de dedo (pé à mostra + sola escura + tira)
+      ctx.fillStyle = isBack ? skinShadow : skinBase;
+      ctx.beginPath();
+      ctx.moveTo(-6, -4);
+      ctx.lineTo(14, 4);
+      ctx.quadraticCurveTo(17, 8, 15, 11.5);
+      ctx.lineTo(-7, 11.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Solado do chinelo
+      ctx.fillStyle = activeSkin.bootColor || '#14171f';
+      ctx.fillRect(-7.5, 10, 23.5, 3.2);
+
+      // Tira do chinelo
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 2);
+      ctx.lineTo(8, 10);
+      ctx.stroke();
+    } else if (activeSkin.shoeType === 'shinobi_sandal') {
+      // Sandália shinobi aberta mostrando os dedos dos pés
+      ctx.fillStyle = isBack ? skinShadow : skinBase;
+      ctx.beginPath();
+      ctx.moveTo(-6, -4);
+      ctx.lineTo(14, 4);
+      ctx.quadraticCurveTo(17, 8, 15, 11.5);
+      ctx.lineTo(-7, 11.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Estrutura preta da sandália deixando os dedos expostos
+      ctx.fillStyle = '#181a20';
+      ctx.fillRect(-7, -7, 14, 15);
+      ctx.strokeRect(-7, -7, 14, 15);
+      ctx.fillRect(-7.5, 10, 23.5, 3);
+    } else if (activeSkin.shoeType === 'dress_shoe_black') {
+      // Sapato social preto (Rick)
+      ctx.fillStyle = '#181a1f';
+      ctx.beginPath();
+      ctx.moveTo(-6, 1);
+      ctx.lineTo(15, 3.5);
+      ctx.quadraticCurveTo(18, 7.5, 16, 12.5);
+      ctx.lineTo(-7, 12.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (activeSkin.shoeType === 'sneaker_black_white') {
+      // Tênis esportivo preto com solado branco
+      ctx.fillStyle = '#17191e';
+      ctx.beginPath();
+      ctx.roundRect(-6.5, -8, 13, 14, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-6, 3);
+      ctx.lineTo(15, 4);
+      ctx.quadraticCurveTo(18, 7.5, 16, 12.5);
+      ctx.lineTo(-7, 12.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-7, 10, 23, 3);
+    } else if (activeSkin.shoeType === 'sneaker_red_stripe') {
+      ctx.beginPath();
+      ctx.roundRect(-6.5, -9, 13, 15, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-6, 3);
+      ctx.lineTo(15, 4);
+      ctx.quadraticCurveTo(18, 7.5, 16, 12.5);
+      ctx.lineTo(-7, 12.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = activeSkin.stripeColor || '#e03131';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-4, 7.5);
+      ctx.lineTo(13, 7.5);
+      ctx.stroke();
+
+      ctx.fillStyle = activeSkin.soleColor || '#cfd5dd';
+      ctx.fillRect(-7, 10, 23, 2.8);
+    } else {
+      ctx.beginPath();
+      ctx.roundRect(-6.5, -14, 13, 21, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-6, 4);
+      ctx.lineTo(14, 5);
+      ctx.quadraticCurveTo(18, 8, 16, 13);
+      ctx.lineTo(-7, 13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = activeSkin.soleColor || '#332d27';
+      ctx.fillRect(-7, 10, 23, 3);
+    }
+    ctx.restore();
+  };
+
+  // Braços articulados (pele, cibernéticos prateados/azuis ou mangas longas)
+  const drawArm = (shX, shY, shoulderAngle, elbowBend, isBack) => {
+    const armStyle = activeSkin.armStyle || 'skin';
+    let upperColor = isBack ? skinShadow : skinBase;
+    let foreColor = upperColor;
+    let handColor = upperColor;
+    let isCyber = false;
+
+    if (armStyle === 'cyber_silver') {
+      upperColor = isBack ? '#64748b' : '#cbd5e1';
+      foreColor = isBack ? '#475569' : '#94a3b8';
+      handColor = '#334155';
+      isCyber = true;
+    } else if (armStyle === 'cyber_blue_mech') {
+      upperColor = isBack ? '#1e293b' : '#334155';
+      foreColor = isBack ? '#0284c7' : '#00d2ff';
+      handColor = '#0f172a';
+      isCyber = true;
+    } else if (armStyle === 'sleeve_tactical_blue') {
+      upperColor = isBack ? '#172554' : '#1e3a8a';
+      foreColor = isBack ? '#0f172a' : '#1e293b';
+      handColor = '#111827';
+    } else if (armStyle === 'sleeve_white_coat') {
+      upperColor = isBack ? '#cbd5e1' : '#f8fafc';
+      foreColor = upperColor;
+    } else if (armStyle === 'sleeve_shinobi') {
+      upperColor = isBack ? '#c2410c' : '#f97316';
+      foreColor = isBack ? '#18181b' : '#27272a';
+    } else if (armStyle === 'sleeve_oni_gold') {
+      upperColor = isBack ? '#172554' : '#1e3a8a';
+      foreColor = isBack ? '#a16207' : '#eab308';
+      handColor = '#111827';
+    } else if (armStyle === 'sleeve_flame_black') {
+      upperColor = '#18191d';
+      foreColor = '#f97316';
+    } else if (armStyle === 'sleeve_royal_stripes') {
+      upperColor = isBack ? '#1e3a8a' : '#1d4ed8';
+      foreColor = upperColor;
+    }
+
+    const elbow = drawLimbSegment(shX, shY, shoulderAngle, 24, 6.8, 5.6, upperColor, outline);
+    const forearmAngle = shoulderAngle + elbowBend;
+    const wrist = drawLimbSegment(elbow.x, elbow.y, forearmAngle, 22, 5.4, 4.2, foreColor, outline);
+
+    if (isCyber) {
+      // Articulação metálica no cotovelo
+      ctx.fillStyle = armStyle === 'cyber_blue_mech' ? '#00e5ff' : '#e2e8f0';
+      ctx.beginPath();
+      ctx.arc(elbow.x, elbow.y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (armStyle === 'sleeve_royal_stripes') {
+      // Listras brancas na manga da jaqueta azul royal
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(shX, shY);
+      ctx.lineTo(elbow.x, elbow.y);
+      ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.translate(wrist.x, wrist.y);
+    ctx.rotate(forearmAngle);
+    ctx.fillStyle = handColor;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(4, 0, 5.5, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // 1. Perna e Braço de Trás
+  drawLeg(lThigh, lKnee, true);
+
+  ctx.save();
+  ctx.translate(hipX, hipY);
+  ctx.rotate(bodyLean);
+
+  if (activeSkin.whitePonytailRibbon) {
+    const sway = Math.sin(WORLD.time * 4.5) * 2.2;
+    ctx.save();
+    ctx.strokeStyle = '#ff5a1f';
+    ctx.fillStyle = '#ff5a1f';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-10, -54);
+    ctx.quadraticCurveTo(-15 + sway, -38, -12 + sway * 1.2, -23);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-9, -54);
+    ctx.quadraticCurveTo(-17 - sway * 0.6, -37, -15 - sway, -22);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawArm(2, -40, lShoulder - bodyLean, lElbow, true);
+
+  // 2. Quadril, Cinto, Fivela FF e Pochetes
+  ctx.fillStyle = pantsMid;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-10, -4, 20, 12, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (activeSkin.pantsStyle === 'baggy_gold_pouch') {
+    // Cinto marrom com pochetes táticas e fivela dourada
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(-10, -4.5, 20, 5);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(4, -5, 6, 6);
+    ctx.fillStyle = '#92400e';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.4;
+    ctx.fillRect(-11, -3, 7, 8);
+    ctx.strokeRect(-11, -3, 7, 8);
+  } else {
+    ctx.fillStyle = '#18181a';
+    ctx.fillRect(-10, -4, 20, 4.5);
+    ctx.fillStyle = '#aeb5bf';
+    ctx.fillRect(5, -4.5, 5, 5.5);
+  }
+
+  // 3. Pescoço
+  ctx.fillStyle = skinShadow;
+  ctx.beginPath();
+  ctx.roundRect(-4, -55, 9, 12, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  // 4. Tronco com Geometria Própria de Cada Traje
+  const sStyle = activeSkin.shirtStyle || 'tank_default';
+  ctx.fillStyle = shirtLight;
+  ctx.beginPath();
+  ctx.moveTo(-11, -46);
+  ctx.lineTo(12, -46);
+  ctx.lineTo(11, -3);
+  ctx.lineTo(-10, -3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  if (sStyle === 'cyber_claws') {
+    // 3 marcas de garras douradas brilhantes no peito e nas costas
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(2, -37); ctx.lineTo(10, -33);
+    ctx.moveTo(2, -31); ctx.lineTo(10, -27);
+    ctx.moveTo(2, -25); ctx.lineTo(10, -21);
+    ctx.moveTo(-9, -36); ctx.lineTo(-2, -31);
+    ctx.moveTo(-9, -30); ctx.lineTo(-2, -25);
+    ctx.stroke();
+  } else if (sStyle === 'tactical_blue_vest') {
+    // Colete tático blindado preto/azul-marinho com núcleo azul brilhante
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-10, -42, 21, 34);
+    ctx.strokeRect(-10, -42, 21, 34);
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(6, -32, 3.2, 0, Math.PI * 2);
+    ctx.arc(-6, -32, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (sStyle === 'lab_coat') {
+    // Jaleco branco aberto com camiseta verde-água por baixo e gola dobrada
+    ctx.fillStyle = '#5eead4';
+    ctx.fillRect(5, -45, 6, 41);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-12, -47);
+    ctx.lineTo(6, -47);
+    ctx.lineTo(5, 8);
+    ctx.lineTo(-12, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (sStyle === 'shinobi_jacket') {
+    // Jaqueta shinobi laranja e preta com gola alta preta e espiral vermelha nas costas
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(-11, -51, 23, 14);
+    ctx.strokeRect(-11, -51, 23, 14);
+    // Espiral vermelha Uzumaki nas costas
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(-5, -24, 4.5, 0, Math.PI * 1.8);
+    ctx.stroke();
+  } else if (sStyle === 'oni_armor_gold') {
+    // Armadura azul-marinho com ombreira dourada ornamentada
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-8, -48, 17, 13, 5);
+    ctx.fill();
+    ctx.stroke();
+  } else if (sStyle === 'flame_tee') {
+    // Chamas laranja/amarelo na barra inferior da camiseta preta
+    ctx.fillStyle = '#f97316';
+    ctx.beginPath();
+    ctx.moveTo(-10, -3);
+    ctx.lineTo(-8, -16);
+    ctx.lineTo(-4, -9);
+    ctx.lineTo(0, -18);
+    ctx.lineTo(5, -10);
+    ctx.lineTo(9, -17);
+    ctx.lineTo(11, -3);
+    ctx.closePath();
+    ctx.fill();
+  } else if (sStyle === 'cyber_blue_armor') {
+    // Armadura cibernética com núcleo azul-ciano brilhante no peito e costas
+    ctx.fillStyle = '#00e5ff';
+    ctx.beginPath();
+    ctx.arc(7, -33, 3.5, 0, Math.PI * 2);
+    ctx.arc(-6, -31, 3.0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (sStyle === 'royal_bomber_open') {
+    // Jaqueta bomber azul royal aberta com camiseta preta por baixo
+    ctx.fillStyle = '#111318';
+    ctx.fillRect(6, -45, 5, 41);
+  } else {
+    ctx.strokeStyle = shirtDark;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-9, -11); ctx.lineTo(10, -10);
+    ctx.moveTo(-9, -7);  ctx.lineTo(10, -6);
+    ctx.stroke();
+  }
+
+  if (activeSkin.hoodie) {
+    ctx.fillStyle = activeSkin.hoodColor || shirtMid;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-7, -55);
+    ctx.quadraticCurveTo(-19, -46, -16, -27);
+    ctx.quadraticCurveTo(-10, -25, -9, -36);
+    ctx.lineTo(-9, -44);
+    ctx.lineTo(9, -44);
+    ctx.lineTo(9, -54);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = activeSkin.cordColor || '#6e472b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(8, -44);
+    ctx.lineTo(9, -31);
+    ctx.stroke();
+  }
+
+  if (activeSkin.chestText) {
+    ctx.fillStyle = activeSkin.shirtDark === '#0e0f12' ? '#9aa0a6' : '#4a4d52';
+    ctx.font = 'bold 6px Arial';
+    ctx.fillText(activeSkin.chestText, 2, -28);
+  }
+
+  // 5. Cabeça Humana de Perfil
+  ctx.save();
+  ctx.translate(2, -64);
+
+  ctx.fillStyle = skinBase;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-8, -9);
+  ctx.quadraticCurveTo(6, -12, 9, -4);
+  ctx.lineTo(11.5, 1);
+  ctx.lineTo(9, 3);
+  ctx.lineTo(9.5, 6);
+  ctx.lineTo(8, 10);
+  ctx.quadraticCurveTo(0, 12, -6, 6);
+  ctx.quadraticCurveTo(-10, 0, -8, -9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const customHeadCoversHair = [
+    'cyber_white_bandana',
+    'cap_blue_backwards',
+    'rick_hair',
+    'naruto_headband',
+    'oni_hair_bun',
+    'cap_black_gold_f',
+    'cyber_blue_helmet',
+    'black_hood'
+  ].includes(activeSkin.headType);
+
+  if (!customHeadCoversHair) {
+    ctx.fillStyle = hairFade;
+    ctx.beginPath();
+    ctx.moveTo(-8, -7);
+    ctx.quadraticCurveTo(-2, -7, 1, -2);
+    ctx.lineTo(-2, 4);
+    ctx.lineTo(-7, 4);
+    ctx.closePath();
+    ctx.fill();
+
+    if (activeSkin.whitePonytailRibbon) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-9, -7);
+      ctx.quadraticCurveTo(-8, -16, 1, -16);
+      ctx.quadraticCurveTo(8, -16, 11, -10);
+      ctx.lineTo(6, -8);
+      ctx.quadraticCurveTo(-2, -9, -9, -7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-9, -8);
+      ctx.quadraticCurveTo(-15, -10, -16, -4);
+      ctx.quadraticCurveTo(-13, -1, -9, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ff5a1f';
+      ctx.fillRect(-11.5, -8.5, 3, 5);
+    } else {
+      ctx.fillStyle = hairBrown;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-9, -7);
+      ctx.quadraticCurveTo(-8, -15, 0, -15);
+      ctx.quadraticCurveTo(8, -16, 11, -10);
+      ctx.quadraticCurveTo(9, -6, 3, -7);
+      ctx.quadraticCurveTo(-3, -6, -9, -7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  ctx.fillStyle = skinShadow;
+  ctx.beginPath();
+  ctx.ellipse(-2, 1, 2.2, 3.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#141110';
+  ctx.fillRect(4.5, -4.5, 3.5, 1.3);
+  ctx.beginPath();
+  ctx.arc(6.2, -2.2, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  drawProfileHeadgearOverlay(activeSkin.headType, outline);
+  drawProfileMaskOverlay(activeSkin.maskType, outline);
+
+  ctx.restore();
+  ctx.restore();
+
+  // 6. Perna da Frente
+  drawLeg(rThigh, rKnee, false);
+
+  // 7. M1014 e Braço da Frente
+  ctx.save();
+  ctx.translate(hipX, hipY);
+  ctx.rotate(bodyLean);
+  if (m1014Pose) {
+    drawM1014(m1014Pose.x, m1014Pose.y, m1014Pose.scale, m1014Pose.angle);
+  }
+  drawArm(1, -40, rShoulder - bodyLean, rElbow, false);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawAdam2D() {
+  drawCharacter2D(player, m1014Combat, fireStick.active && roundSystem.phase === 'combat', getEquippedSkin());
+}
+
+function drawEnemy2D() {
+  if (!enemy.alive) return;
+  const enemyFiring = enemy.m1014Equipped && enemy.m1014DrawProgress >= 1 && (enemyCombat.muzzleFlashTimer > 0 || enemy.aiBurstMode || enemy.aiSurgeActive) && roundSystem.phase === 'combat';
+  drawCharacter2D(enemy, enemyCombat, enemyFiring, enemy.appearance || SKINS.padrao);
+}
+
+// ==================== PERSONAGEM DE FRENTE NO LOBBY ====================
+function drawFrontLobbyCharacter(centerX, baseY, skin) {
+  const breath = Math.sin(lobbySystem.lobbyIdlePhase);
+  const bobY = breath * 2.2;
+  const gestureWave = lobbySystem.armGestureActive ? Math.sin(lobbySystem.armGestureProgress * Math.PI) : 0;
+
+  const isRick = skin.headType === 'rick_hair' || skin.shirtStyle === 'lab_coat';
+  const skinBase = isRick ? '#cbd5c0' : '#b87d5b';
+  const skinShadow = isRick ? '#a3b199' : '#966143';
+  const hairBrown = '#694933';
+  const hairFade = '#3a2b20';
+  const outline = '#171412';
+
+  ctx.save();
+  ctx.translate(centerX, baseY);
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(0, 4, 42, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.translate(0, bobY);
+
+  const hipY = -74;
+
+  // Pernas de frente com geometria específica
+  const drawFrontLeg = (side) => {
+    const lx = side * 12;
+    const kneeY = hipY + 33;
+    const ankleY = kneeY + 28;
+
+    ctx.fillStyle = skin.pantsMid;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(lx - 9.5, hipY - 2, 19, 64, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Detalhes da calça de frente
+    if (skin.pantsStyle === 'baggy_gold_pouch') {
+      ctx.fillStyle = '#eab308';
+      ctx.beginPath();
+      ctx.moveTo(lx, hipY + 12);
+      ctx.lineTo(lx + side * 5, hipY + 20);
+      ctx.lineTo(lx, hipY + 26);
+      ctx.lineTo(lx - side * 5, hipY + 20);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(lx - 7, ankleY - 12, 14, 5);
+    } else if (skin.pantsStyle === 'tactical_red_straps') {
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(lx + side * 8, hipY + 6);
+      ctx.quadraticCurveTo(lx + side * 13, hipY + 18, lx + side * 7, hipY + 28);
+      ctx.stroke();
+    } else if (skin.pantsStyle === 'shinobi_orange_bandage' && side === 1) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(lx - 9.5, hipY + 14, 19, 8);
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(lx + 5, hipY + 13, 6, 10);
+    } else if (skin.pantsStyle === 'street_teal_side') {
+      ctx.fillStyle = '#2dd4bf';
+      ctx.fillRect(lx + side * 4, hipY + 22, 5, 22);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(lx + side * 5, hipY + 26, 3, 12);
+    } else if (skin.pantsStyle === 'jogger_white_side') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(lx + side * 6, hipY + 18, 3.2, 26);
+    }
+
+    ctx.save();
+    ctx.translate(lx, ankleY);
+    if (skin.shoeType === 'flip_flop') {
+      ctx.fillStyle = skinBase;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-9.5, -4, 19, 16, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = skin.bootColor || '#14171f';
+      ctx.fillRect(-10.5, 10, 21, 3.5);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-8, 8); ctx.lineTo(0, 2); ctx.lineTo(8, 8);
+      ctx.stroke();
+    } else if (skin.shoeType === 'shinobi_sandal') {
+      ctx.fillStyle = skinBase;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-9.5, -6, 19, 18, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#181a20';
+      ctx.fillRect(-10, -8, 20, 13);
+      ctx.strokeRect(-10, -8, 20, 13);
+      ctx.fillRect(-10.5, 10, 21, 3.2);
+    } else if (skin.shoeType === 'dress_shoe_black') {
+      ctx.fillStyle = '#181a1f';
+      ctx.beginPath();
+      ctx.roundRect(-10, -4, 20, 17, 4);
+      ctx.fill();
+      ctx.stroke();
+    } else if (skin.shoeType === 'sneaker_black_white') {
+      ctx.fillStyle = '#17191e';
+      ctx.beginPath();
+      ctx.roundRect(-10, -8, 20, 21, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-10.5, 10, 21, 3.5);
+    } else if (skin.shoeType === 'sneaker_red_stripe') {
+      ctx.fillStyle = skin.bootColor || '#f4f6f8';
+      ctx.beginPath();
+      ctx.roundRect(-10, -8, 20, 21, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = skin.stripeColor || '#e03131';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-8, 4); ctx.lineTo(8, 4);
+      ctx.stroke();
+
+      ctx.fillStyle = skin.soleColor || '#cfd5dd';
+      ctx.fillRect(-10.5, 10, 21, 3.2);
+    } else {
+      ctx.fillStyle = skin.bootColor || '#1c1815';
+      ctx.beginPath();
+      ctx.roundRect(-10, -13, 20, 26, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = skin.soleColor || '#332d27';
+      ctx.fillRect(-10.5, 10, 21, 3.2);
+    }
+    ctx.restore();
+  };
+
+  drawFrontLeg(-1);
+  drawFrontLeg(1);
+
+  // Quadril, cinto, fivela FF e pochetes de frente
+  ctx.fillStyle = skin.pantsMid;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(-21, hipY - 5, 42, 14, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  if (skin.pantsStyle === 'baggy_gold_pouch') {
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(-21, hipY - 5, 42, 5.5);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(-5, hipY - 6, 10, 7);
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(-23, hipY - 3, 8, 9);
+    ctx.strokeRect(-23, hipY - 3, 8, 9);
+    ctx.fillRect(15, hipY - 3, 8, 9);
+    ctx.strokeRect(15, hipY - 3, 8, 9);
+  } else {
+    ctx.fillStyle = '#18181a';
+    ctx.fillRect(-21, hipY - 5, 42, 5);
+    ctx.fillStyle = '#aeb5bf';
+    ctx.fillRect(-4, hipY - 5.5, 8, 6);
+  }
+
+  // Tronco de frente com geometria específica
+  const sStyle = skin.shirtStyle || 'tank_default';
+  ctx.fillStyle = skin.shirtLight;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-23, hipY - 48);
+  ctx.lineTo(23, hipY - 48);
+  ctx.lineTo(20, hipY - 4);
+  ctx.lineTo(-20, hipY - 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  if (sStyle === 'cyber_claws') {
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-14, hipY - 38); ctx.lineTo(-4, hipY - 33);
+    ctx.moveTo(-14, hipY - 32); ctx.lineTo(-4, hipY - 27);
+    ctx.moveTo(-14, hipY - 26); ctx.lineTo(-4, hipY - 21);
+    ctx.moveTo(14, hipY - 38); ctx.lineTo(4, hipY - 33);
+    ctx.moveTo(14, hipY - 32); ctx.lineTo(4, hipY - 27);
+    ctx.moveTo(14, hipY - 26); ctx.lineTo(4, hipY - 21);
+    ctx.stroke();
+  } else if (sStyle === 'tactical_blue_vest') {
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.roundRect(-18, hipY - 43, 36, 35, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(0, hipY - 31, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (sStyle === 'lab_coat') {
+    // Camiseta verde-água central e lapelas do jaleco branco aberto
+    ctx.fillStyle = '#5eead4';
+    ctx.fillRect(-7, hipY - 47, 14, 42);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-24, hipY - 48);
+    ctx.lineTo(-6, hipY - 48);
+    ctx.lineTo(-7, hipY + 9);
+    ctx.lineTo(-23, hipY + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(24, hipY - 48);
+    ctx.lineTo(6, hipY - 48);
+    ctx.lineTo(7, hipY + 9);
+    ctx.lineTo(23, hipY + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (sStyle === 'shinobi_jacket') {
+    // Gola alta preta e faixa superior preta da jaqueta shinobi
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(-22, hipY - 52, 44, 16);
+    ctx.strokeRect(-22, hipY - 52, 44, 16);
+    ctx.strokeStyle = '#18181b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(0, hipY - 48); ctx.lineTo(0, hipY - 4);
+    ctx.stroke();
+  } else if (sStyle === 'oni_armor_gold') {
+    // Ombreiras douradas ornamentadas
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath();
+    ctx.roundRect(-27, hipY - 50, 15, 14, 5);
+    ctx.roundRect(12, hipY - 50, 15, 14, 5);
+    ctx.fill();
+    ctx.stroke();
+  } else if (sStyle === 'flame_tee') {
+    // Estampa circular e chamas na barra inferior
+    ctx.fillStyle = '#f97316';
+    ctx.beginPath();
+    ctx.arc(0, hipY - 31, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-20, hipY - 4);
+    ctx.lineTo(-14, hipY - 18);
+    ctx.lineTo(-7, hipY - 10);
+    ctx.lineTo(0, hipY - 20);
+    ctx.lineTo(7, hipY - 10);
+    ctx.lineTo(14, hipY - 18);
+    ctx.lineTo(20, hipY - 4);
+    ctx.closePath();
+    ctx.fill();
+  } else if (sStyle === 'cyber_blue_armor') {
+    ctx.fillStyle = '#00e5ff';
+    ctx.beginPath();
+    ctx.arc(0, hipY - 32, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#00e5ff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-14, hipY - 36); ctx.lineTo(-6, hipY - 32);
+    ctx.moveTo(14, hipY - 36); ctx.lineTo(6, hipY - 32);
+    ctx.stroke();
+  } else if (sStyle === 'royal_bomber_open') {
+    ctx.fillStyle = '#111318';
+    ctx.fillRect(-8, hipY - 47, 16, 42);
+  }
+
+  if (skin.whitePonytailRibbon) {
+    ctx.save();
+    ctx.strokeStyle = '#ff5a1f';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-5, hipY - 47); ctx.lineTo(-7, hipY - 22);
+    ctx.moveTo(5, hipY - 47);  ctx.lineTo(7, hipY - 22);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (skin.hoodie) {
+    ctx.strokeStyle = skin.cordColor || '#6e472b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-6, hipY - 45); ctx.lineTo(-6, hipY - 31);
+    ctx.moveTo(6, hipY - 45);  ctx.lineTo(6, hipY - 31);
+    ctx.stroke();
+  }
+
+  if (skin.chestText) {
+    ctx.fillStyle = skin.shirtDark === '#0e0f12' ? '#9aa0a6' : '#4a4d52';
+    ctx.font = 'bold 8px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(skin.chestText, 0, hipY - 26);
+  }
+
+  // Braços frontais conforme estilo da blusa
+  const armStyle = skin.armStyle || 'skin';
+  let frontArmUpper = skinBase;
+  let frontArmFore = skinBase;
+  let frontHand = skinBase;
+  if (armStyle === 'cyber_silver') {
+    frontArmUpper = '#cbd5e1'; frontArmFore = '#94a3b8'; frontHand = '#334155';
+  } else if (armStyle === 'cyber_blue_mech') {
+    frontArmUpper = '#334155'; frontArmFore = '#00d2ff'; frontHand = '#0f172a';
+  } else if (armStyle === 'sleeve_tactical_blue') {
+    frontArmUpper = '#1e3a8a'; frontArmFore = '#1e293b'; frontHand = '#111827';
+  } else if (armStyle === 'sleeve_white_coat') {
+    frontArmUpper = '#f8fafc'; frontArmFore = '#f8fafc';
+  } else if (armStyle === 'sleeve_shinobi') {
+    frontArmUpper = '#f97316'; frontArmFore = '#27272a';
+  } else if (armStyle === 'sleeve_oni_gold') {
+    frontArmUpper = '#1e3a8a'; frontArmFore = '#eab308'; frontHand = '#111827';
+  } else if (armStyle === 'sleeve_flame_black') {
+    frontArmUpper = '#18191d'; frontArmFore = '#f97316';
+  } else if (armStyle === 'sleeve_royal_stripes') {
+    frontArmUpper = '#1d4ed8'; frontArmFore = '#1d4ed8';
+  }
+
+  const lShAngle = Math.PI / 2 + 0.08 + breath * 0.03;
+  const lElbow = drawLimbSegment(-24, hipY - 42, lShAngle, 23, 7, 5.8, frontArmUpper, outline);
+  const lWrist = drawLimbSegment(lElbow.x, lElbow.y, lShAngle - 0.14, 21, 5.5, 4.4, frontArmFore, outline);
+  ctx.fillStyle = frontHand;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.ellipse(lWrist.x, lWrist.y + 3, 6, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  const rShAngle = (Math.PI / 2 - 0.08 - breath * 0.03) - gestureWave * 1.15;
+  const rElbowBend = -0.14 - gestureWave * 0.65;
+  const rElbow = drawLimbSegment(24, hipY - 42, rShAngle, 23, 7, 5.8, frontArmUpper, outline);
+  const rWrist = drawLimbSegment(rElbow.x, rElbow.y, rShAngle + rElbowBend, 21, 5.5, 4.4, frontArmFore, outline);
+  ctx.fillStyle = frontHand;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.ellipse(rWrist.x, rWrist.y + 3, 6, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Pescoço e Cabeça de frente
+  ctx.fillStyle = skinShadow;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-6, hipY - 58, 12, 12, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  if (skin.hoodie) {
+    ctx.fillStyle = skin.hoodColor || skin.shirtMid;
+    ctx.beginPath();
+    ctx.roundRect(-8, hipY - 57, 16, 11, 4);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.save();
+  ctx.translate(0, hipY - 71);
+
+  ctx.fillStyle = skinBase;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-13, -10);
+  ctx.quadraticCurveTo(0, -14, 13, -10);
+  ctx.lineTo(12, 5);
+  ctx.quadraticCurveTo(0, 15, -12, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Cabelos / Capacete / Bonés de frente
+  if (skin.headType === 'cyber_white_bandana') {
+    ctx.fillStyle = '#f1f5f9';
+    ctx.beginPath();
+    ctx.moveTo(-15, -8);
+    ctx.lineTo(-17, -16);
+    ctx.lineTo(-9, -15);
+    ctx.lineTo(-5, -22);
+    ctx.lineTo(0, -17);
+    ctx.lineTo(5, -22);
+    ctx.lineTo(9, -15);
+    ctx.lineTo(17, -16);
+    ctx.lineTo(15, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#14161a';
+    ctx.fillRect(-13.5, -10, 27, 4);
+    ctx.strokeStyle = '#f59f00';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-13.5, -8); ctx.lineTo(-21, 4);
+    ctx.moveTo(13.5, -8); ctx.lineTo(20, 2);
+    ctx.stroke();
+  } else if (skin.headType === 'cap_blue_backwards') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.beginPath();
+    ctx.arc(0, -8, 13.5, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#172554';
+    ctx.fillRect(-11, -10, 22, 4);
+    ctx.strokeRect(-11, -10, 22, 4);
+  } else if (skin.headType === 'rick_hair') {
+    ctx.fillStyle = '#7dd3fc';
+    ctx.beginPath();
+    ctx.moveTo(-12, 2);
+    ctx.lineTo(-22, 0);
+    ctx.lineTo(-15, -6);
+    ctx.lineTo(-23, -13);
+    ctx.lineTo(-12, -14);
+    ctx.lineTo(-13, -24);
+    ctx.lineTo(-4, -18);
+    ctx.lineTo(0, -26);
+    ctx.lineTo(4, -18);
+    ctx.lineTo(13, -24);
+    ctx.lineTo(12, -14);
+    ctx.lineTo(23, -13);
+    ctx.lineTo(15, -6);
+    ctx.lineTo(22, 0);
+    ctx.lineTo(12, 2);
+    ctx.lineTo(12, -9);
+    ctx.quadraticCurveTo(0, -13, -12, -9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.headType === 'naruto_headband') {
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(-14, -8);
+    ctx.lineTo(-19, -15);
+    ctx.lineTo(-11, -15);
+    ctx.lineTo(-7, -23);
+    ctx.lineTo(0, -18);
+    ctx.lineTo(7, -23);
+    ctx.lineTo(11, -15);
+    ctx.lineTo(19, -15);
+    ctx.lineTo(14, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(-13.5, -10.5, 27, 4.8);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-8, -10, 16, 4);
+    ctx.strokeRect(-8, -10, 16, 4);
+  } else if (skin.headType === 'oni_hair_bun') {
+    ctx.fillStyle = '#18181b';
+    ctx.beginPath();
+    ctx.arc(0, -8, 13.5, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+    // Dois chifres Oni curvados
+    ctx.fillStyle = '#e7e5e4';
+    ctx.beginPath();
+    ctx.moveTo(-10, -11); ctx.quadraticCurveTo(-16, -19, -11, -24); ctx.quadraticCurveTo(-8, -18, -6, -12);
+    ctx.moveTo(10, -11); ctx.quadraticCurveTo(16, -19, 11, -24); ctx.quadraticCurveTo(8, -18, 6, -12);
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.headType === 'cap_black_gold_f') {
+    ctx.fillStyle = '#141519';
+    ctx.beginPath();
+    ctx.arc(0, -8, 13.5, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillRect(-13, -9, 26, 4);
+    ctx.fillStyle = '#f59f00';
+    ctx.font = 'bold 8px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('F', 0, -11);
+  } else if (skin.headType === 'cyber_blue_helmet') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.strokeStyle = '#090d16';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, -2, 14.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.whitePonytailRibbon) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(-14, -8);
+    ctx.quadraticCurveTo(-12, -19, 0, -19);
+    ctx.quadraticCurveTo(12, -19, 14, -8);
+    ctx.lineTo(11, -5);
+    ctx.quadraticCurveTo(0, -9, -11, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(-15, -9, 4.5, 3.5, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ff5a1f';
+    ctx.fillRect(-13.5, -11, 2.5, 4);
+  } else {
+    ctx.fillStyle = hairBrown;
+    ctx.beginPath();
+    ctx.moveTo(-14, -8);
+    ctx.quadraticCurveTo(-12, -18, 0, -18);
+    ctx.quadraticCurveTo(12, -18, 14, -8);
+    ctx.lineTo(11, -5);
+    ctx.quadraticCurveTo(0, -9, -11, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = hairFade;
+    ctx.fillRect(-12, -6, 3.5, 7);
+    ctx.fillRect(8.5, -6, 3.5, 7);
+  }
+
+  // Sobrancelhas e olhos
+  if (skin.maskType === 'rick_unibrow') {
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(-5.2, -2.5, 3.6, 0, Math.PI * 2);
+    ctx.arc(5.2, -2.5, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(-5.2, -2.5, 1.1, 0, Math.PI * 2);
+    ctx.arc(5.2, -2.5, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillRect(-9.5, -7.2, 19, 2.6);
+    ctx.strokeRect(-9.5, -7.2, 19, 2.6);
+  } else {
+    ctx.fillStyle = '#141110';
+    ctx.fillRect(-8.5, -5.5, 6, 1.5);
+    ctx.fillRect(2.5, -5.5, 6, 1.5);
+    ctx.beginPath();
+    ctx.arc(-5.5, -2.5, 1.7, 0, Math.PI * 2);
+    ctx.arc(5.5, -2.5, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = skinShadow;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -2);
+  ctx.lineTo(-1.5, 3);
+  ctx.lineTo(1.5, 3.5);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#5e3826';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-3.5, 7.5);
+  ctx.lineTo(3.5, 7.5);
+  ctx.stroke();
+
+  if (skin.blackHood) {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-15, 17);
+    ctx.quadraticCurveTo(-16, -16, 0, -19);
+    ctx.quadraticCurveTo(16, -16, 15, 17);
+    ctx.lineTo(11, 17);
+    ctx.quadraticCurveTo(11, -13, 0, -15);
+    ctx.quadraticCurveTo(-11, -13, -11, 17);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Máscaras frontais
+  if (skin.maskType === 'mask_glasses_black') {
+    ctx.fillStyle = '#14161a';
+    ctx.beginPath();
+    ctx.roundRect(-11.5, 0, 23, 12, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#090b10';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(-10.5, -5.5, 9, 4.5, 1.5);
+    ctx.roundRect(1.5, -5.5, 9, 4.5, 1.5);
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.maskType === 'mask_black_scar') {
+    ctx.fillStyle = '#12141a';
+    ctx.beginPath();
+    ctx.roundRect(-11.5, 0, 23, 12, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(5.5, -7); ctx.lineTo(5.5, 1.5);
+    ctx.stroke();
+  } else if (skin.maskType === 'naruto_whiskers') {
+    ctx.strokeStyle = '#451a03';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-10, 2); ctx.lineTo(-5, 1.5);
+    ctx.moveTo(-10, 4); ctx.lineTo(-5, 4);
+    ctx.moveTo(-9.5, 6); ctx.lineTo(-5, 6.5);
+    ctx.moveTo(10, 2); ctx.lineTo(5, 1.5);
+    ctx.moveTo(10, 4); ctx.lineTo(5, 4);
+    ctx.moveTo(9.5, 6); ctx.lineTo(5, 6.5);
+    ctx.stroke();
+  } else if (skin.maskType === 'oni_mask_red') {
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-12.5, -8);
+    ctx.quadraticCurveTo(0, -12, 12.5, -8);
+    ctx.lineTo(11.5, 6);
+    ctx.quadraticCurveTo(0, 14, -11.5, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.ellipse(-5, -3, 2.8, 1.5, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(5, -3, 2.8, 1.5, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-6, 6); ctx.lineTo(-4.5, 2.5); ctx.lineTo(-3, 6);
+    ctx.moveTo(6, 6); ctx.lineTo(4.5, 2.5); ctx.lineTo(3, 6);
+    ctx.fill();
+  } else if (skin.maskType === 'cyber_blue_visor') {
+    ctx.fillStyle = '#00e5ff';
+    ctx.beginPath();
+    ctx.moveTo(-10, -5); ctx.lineTo(0, -1.5); ctx.lineTo(10, -5);
+    ctx.lineTo(9, 0.5); ctx.lineTo(0, 3); ctx.lineTo(-9, 0.5);
+    ctx.closePath();
+    ctx.fill();
+  } else if (skin.maskType === 'bandana_symbols') {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-11.5, 0, 23, 18, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    const fPts = [[-8, 3.5], [-3, 3.5], [3, 3.5], [8, 3.5], [-5.5, 8], [0, 8], [5.5, 8], [-4, 14], [4, 14]];
+    for (let i = 0; i < fPts.length; i++) {
+      const [fx, fy] = fPts[i];
+      if (i % 2 === 0) {
+        ctx.beginPath();
+        ctx.arc(fx, fy, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(fx - 1.5, fy); ctx.lineTo(fx + 1.5, fy);
+        ctx.moveTo(fx, fy - 1.5); ctx.lineTo(fx, fy + 1.5);
+        ctx.stroke();
+      }
+    }
+  } else if (skin.maskType === 'mask_nose_dot') {
+    ctx.fillStyle = '#121417';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-11, 0);
+    ctx.lineTo(11, 0);
+    ctx.lineTo(10, 6);
+    ctx.quadraticCurveTo(0, 14, -10, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 3.2, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (skin.maskType === 'mask_red_dark_eyes') {
+    ctx.fillStyle = '#c9182b';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-12.5, -9);
+    ctx.quadraticCurveTo(0, -13, 12.5, -9);
+    ctx.lineTo(11.5, 5);
+    ctx.quadraticCurveTo(0, 14, -11.5, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#070b14';
+    ctx.strokeStyle = '#0d1b38';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-10, -6.5, 20, 6.2, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#12264d';
+    ctx.beginPath();
+    ctx.ellipse(-5.2, -3.4, 2.8, 1.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(5.2, -3.4, 2.8, 1.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+// ==================== TELAS DO LOBBY, PERFIL, LOJA, COFRE E CONFIGURAÇÕES ====================
+function drawProfileTopLeft() {
+  const px = 22;
+  const py = 18;
+  const pw = 278;
+  const ph = 56;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.72)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  const avX = px + 27;
+  const avY = py + ph * 0.5;
+  ctx.fillStyle = '#2b3648';
+  ctx.beginPath();
+  ctx.arc(avX, avY, 17, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffd43b';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#b87d5b';
+  ctx.beginPath();
+  ctx.arc(avX, avY - 3, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.arc(avX, avY + 8, 8.5, Math.PI, 0);
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px Arial';
+  ctx.fillText(lobbySystem.playerNick, px + 54, py + 22);
+
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 11px Arial';
+  ctx.fillText(`MOEDAS: ${walletSystem.coins}`, px + 158, py + 22);
+
+  const skinName = getEquippedSkin().name;
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 11px Arial';
+  ctx.fillText(skinName.slice(0, 28), px + 54, py + 41);
+
+  ctx.restore();
+}
+
+function drawSkinPreviewMini(cx, cy, skin) {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  const isRick = skin.headPreset === 'rick_hair';
+  ctx.fillStyle = isRick ? '#cbd5c0' : '#b87d5b';
+  ctx.strokeStyle = '#171412';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, -24, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (skin.headPreset === 'cyber_white_bandana') {
+    ctx.fillStyle = '#f1f5f9';
+    ctx.beginPath();
+    ctx.arc(0, -28, 9.5, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f59f00';
+    ctx.fillRect(-11, -27, 4, 8);
+  } else if (skin.headPreset === 'cap_blue_backwards') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.beginPath();
+    ctx.arc(0, -27, 9.5, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.headPreset === 'rick_hair') {
+    ctx.fillStyle = '#7dd3fc';
+    ctx.beginPath();
+    ctx.arc(0, -28, 10.5, Math.PI * 0.85, Math.PI * 2.15);
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.headPreset === 'naruto_headband') {
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(0, -28, 9.5, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(-9, -27, 18, 3.5);
+  } else if (skin.maskPreset === 'oni_mask_red') {
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.arc(0, -24, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (skin.headPreset === 'cyber_blue_helmet') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.beginPath();
+    ctx.arc(0, -24, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#00e5ff';
+    ctx.fillRect(-6, -26, 12, 3);
+  } else {
+    ctx.fillStyle = '#694933';
+    ctx.beginPath();
+    ctx.arc(0, -27, 9, Math.PI, 0);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Tronco / Blusa
+  ctx.fillStyle = skin.shirtLight;
+  ctx.beginPath();
+  ctx.roundRect(-11, -14, 22, 22, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (skin.shirtStyle === 'cyber_claws') {
+    ctx.strokeStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(-6, -9); ctx.lineTo(6, -5);
+    ctx.moveTo(-6, -5); ctx.lineTo(6, -1);
+    ctx.stroke();
+  } else if (skin.shirtStyle === 'lab_coat') {
+    ctx.fillStyle = '#5eead4';
+    ctx.fillRect(-3, -13, 6, 20);
+  } else if (skin.shirtStyle === 'flame_tee') {
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(-10, 1, 20, 6);
+  } else if (skin.shirtStyle === 'cyber_blue_armor' || skin.shirtStyle === 'tactical_blue_vest') {
+    ctx.fillStyle = '#00e5ff';
+    ctx.beginPath();
+    ctx.arc(0, -4, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Calça / Bermuda
+  ctx.fillStyle = skin.pantsMid;
+  ctx.strokeStyle = '#171412';
+  ctx.fillRect(-10, 8, 8.5, 13);
+  ctx.strokeRect(-10, 8, 8.5, 13);
+  ctx.fillRect(1.5, 8, 8.5, 13);
+  ctx.strokeRect(1.5, 8, 8.5, 13);
+
+  // Calçado
+  ctx.fillStyle = skin.shoeType === 'flip_flop' ? '#b87d5b' : skin.bootColor;
+  ctx.fillRect(-11, 21, 10, 6);
+  ctx.strokeRect(-11, 21, 10, 6);
+  ctx.fillRect(1, 21, 10, 6);
+  ctx.strokeRect(1, 21, 10, 6);
+
+  if (skin.shoeType === 'sneaker_red_stripe') {
+    ctx.strokeStyle = skin.stripeColor || '#e03131';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-10, 24); ctx.lineTo(-2, 24);
+    ctx.moveTo(2, 24);   ctx.lineTo(10, 24);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawPartIconMini(cx, cy, category, part) {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  if (category === 'head') {
+    if (part.type === 'none') {
+      ctx.fillStyle = '#b87d5b';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'cyber_white_bandana') {
+      ctx.fillStyle = '#f1f5f9';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-12, 2); ctx.lineTo(-14, -7); ctx.lineTo(-6, -6); ctx.lineTo(0, -13); ctx.lineTo(6, -6); ctx.lineTo(14, -7); ctx.lineTo(12, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#14161a';
+      ctx.fillRect(-11, 0, 22, 4);
+      ctx.strokeStyle = '#f59f00';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-11, 2); ctx.lineTo(-16, 12);
+      ctx.stroke();
+    } else if (part.type === 'cap_blue_backwards') {
+      ctx.fillStyle = '#1e3a8a';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(2, 2, 11, Math.PI, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#172554';
+      ctx.fillRect(-15, 0, 10, 3.5);
+      ctx.strokeRect(-15, 0, 10, 3.5);
+    } else if (part.type === 'rick_hair') {
+      ctx.fillStyle = '#7dd3fc';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-13, 6); ctx.lineTo(-16, -2); ctx.lineTo(-9, -4); ctx.lineTo(-10, -13);
+      ctx.lineTo(-2, -9); ctx.lineTo(2, -15); ctx.lineTo(6, -9); ctx.lineTo(13, -12);
+      ctx.lineTo(11, -3); ctx.lineTo(16, 2); ctx.lineTo(11, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'naruto_headband') {
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-12, 0); ctx.lineTo(-14, -9); ctx.lineTo(-5, -8); ctx.lineTo(0, -14);
+      ctx.lineTo(5, -8); ctx.lineTo(14, -9); ctx.lineTo(12, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(-12, -1, 24, 5);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-7, -0.5, 14, 4);
+    } else if (part.type === 'oni_hair_bun') {
+      ctx.fillStyle = '#18181b';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, 3, 10, Math.PI, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e7e5e4';
+      ctx.beginPath();
+      ctx.moveTo(-8, -3); ctx.lineTo(-12, -13); ctx.lineTo(-4, -5);
+      ctx.moveTo(8, -3); ctx.lineTo(12, -13); ctx.lineTo(4, -5);
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'cap_black_gold_f') {
+      ctx.fillStyle = '#141519';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(-2, 2, 11, Math.PI, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(-12, 0, 26, 3.5);
+      ctx.fillStyle = '#f59f00';
+      ctx.font = 'bold 9px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('F', -2, -2);
+    } else if (part.type === 'cyber_blue_helmet') {
+      ctx.fillStyle = '#1e3a8a';
+      ctx.strokeStyle = '#090d16';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#00e5ff';
+      ctx.fillRect(-7, -2, 14, 3.5);
+    } else if (part.type === 'black_hood') {
+      ctx.fillStyle = '#14161a';
+      ctx.strokeStyle = '#090a0d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, Math.PI * 0.85, Math.PI * 2.15);
+      ctx.lineTo(11, 12); ctx.lineTo(6, 12); ctx.lineTo(6, -3);
+      ctx.arc(0, -3, 6, 0, Math.PI, true);
+      ctx.lineTo(-6, 12); ctx.lineTo(-11, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'white_ponytail_ribbon') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, -2, 11, Math.PI, 0);
+      ctx.lineTo(11, 2); ctx.lineTo(-11, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#ff5a1f';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-4, 2); ctx.lineTo(-6, 14);
+      ctx.moveTo(4, 2);  ctx.lineTo(6, 14);
+      ctx.stroke();
+    } else {
+      const hSrc = SKINS[part.presetId] || SKINS.padrao;
+      ctx.fillStyle = hSrc.shirtMid;
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-12, -11, 24, 22, 7);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (category === 'mask') {
+    if (part.type === 'none') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.moveTo(-7, -7); ctx.lineTo(7, 7);
+      ctx.stroke();
+    } else if (part.type === 'mask_glasses_black') {
+      ctx.fillStyle = '#14161a';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-13, 0, 26, 10, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#090b10';
+      ctx.fillRect(-12, -8, 10, 5);
+      ctx.strokeRect(-12, -8, 10, 5);
+      ctx.fillRect(2, -8, 10, 5);
+      ctx.strokeRect(2, -8, 10, 5);
+    } else if (part.type === 'mask_black_scar') {
+      ctx.fillStyle = '#12141a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-13, -4, 26, 13, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(5, -10); ctx.lineTo(5, 2);
+      ctx.stroke();
+    } else if (part.type === 'rick_unibrow') {
+      ctx.fillStyle = '#7dd3fc';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(-13, -7, 26, 4.5);
+      ctx.strokeRect(-13, -7, 26, 4.5);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-6, 2, 4.5, 0, Math.PI * 2);
+      ctx.arc(6, 2, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'naruto_whiskers') {
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-12, -4); ctx.lineTo(-4, -4);
+      ctx.moveTo(-12, 0); ctx.lineTo(-4, 0);
+      ctx.moveTo(-12, 4); ctx.lineTo(-4, 4);
+      ctx.moveTo(4, -4); ctx.lineTo(12, -4);
+      ctx.moveTo(4, 0); ctx.lineTo(12, 0);
+      ctx.moveTo(4, 4); ctx.lineTo(12, 4);
+      ctx.stroke();
+    } else if (part.type === 'oni_mask_red') {
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = '#090a0d';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-13, -10, 26, 20, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-9, -4, 6, 3);
+      ctx.fillRect(3, -4, 6, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(-6, 7); ctx.lineTo(-4, 2); ctx.lineTo(-2, 7);
+      ctx.moveTo(6, 7); ctx.lineTo(4, 2); ctx.lineTo(2, 7);
+      ctx.fill();
+    } else if (part.type === 'cyber_blue_visor') {
+      ctx.fillStyle = '#00e5ff';
+      ctx.strokeStyle = '#082f49';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-13, -5); ctx.lineTo(0, 0); ctx.lineTo(13, -5);
+      ctx.lineTo(11, 3); ctx.lineTo(0, 6); ctx.lineTo(-11, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'bandana_symbols') {
+      ctx.fillStyle = '#14161a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-14, -8, 28, 17, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-7, -2, 1.6, 0, Math.PI * 2);
+      ctx.arc(0, 1, 1.6, 0, Math.PI * 2);
+      ctx.arc(7, -2, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (part.type === 'mask_nose_dot') {
+      ctx.fillStyle = '#121417';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-13, -8, 26, 16, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, -1, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (part.type === 'mask_red_dark_eyes') {
+      ctx.fillStyle = '#c9182b';
+      ctx.strokeStyle = '#090a0d';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-13, -10, 26, 20, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(-10, -5, 20, 6);
+    }
+  } else if (category === 'shirt') {
+    const sSrc = SKINS[part.presetId] || SKINS.padrao;
+    ctx.fillStyle = sSrc.shirtLight;
+    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-13, -11, 26, 22, 5);
+    ctx.fill();
+    ctx.stroke();
+    if (sSrc.shirtStyle === 'cyber_claws') {
+      ctx.strokeStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(-7, -5); ctx.lineTo(7, -1);
+      ctx.moveTo(-7, 0); ctx.lineTo(7, 4);
+      ctx.stroke();
+    } else if (sSrc.shirtStyle === 'lab_coat') {
+      ctx.fillStyle = '#5eead4';
+      ctx.fillRect(-3.5, -10, 7, 20);
+    } else if (sSrc.shirtStyle === 'flame_tee') {
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(-12, 3, 24, 7);
+    } else if (sSrc.shirtStyle === 'cyber_blue_armor' || sSrc.shirtStyle === 'tactical_blue_vest') {
+      ctx.fillStyle = '#00e5ff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (sSrc.shirtStyle === 'oni_armor_gold') {
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(-13, -11, 26, 5);
+    }
+  } else if (category === 'pants') {
+    const pSrc = SKINS[part.presetId] || SKINS.padrao;
+    ctx.fillStyle = pSrc.pantsMid;
+    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 1.8;
+    ctx.fillRect(-12, -10, 10, 20);
+    ctx.strokeRect(-12, -10, 10, 20);
+    ctx.fillRect(2, -10, 10, 20);
+    ctx.strokeRect(2, -10, 10, 20);
+    if (pSrc.pantsStyle === 'baggy_gold_pouch') {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-13, -11, 26, 4);
+    } else if (pSrc.pantsStyle === 'tactical_red_straps') {
+      ctx.strokeStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.moveTo(-12, -5); ctx.lineTo(-12, 6);
+      ctx.moveTo(12, -5); ctx.lineTo(12, 6);
+      ctx.stroke();
+    } else if (pSrc.pantsStyle === 'shinobi_orange_bandage') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(2, -2, 10, 5);
+    }
+  } else if (category === 'shoes') {
+    const shSrc = SKINS[part.presetId] || SKINS.padrao;
+    ctx.fillStyle = shSrc.shoeType === 'flip_flop' ? '#b87d5b' : shSrc.bootColor;
+    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-13, -6, 26, 12, 4);
+    ctx.fill();
+    ctx.stroke();
+    if (shSrc.shoeType === 'sneaker_red_stripe') {
+      ctx.strokeStyle = shSrc.stripeColor || '#e03131';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-10, 0); ctx.lineTo(10, 0);
+      ctx.stroke();
+    } else if (shSrc.shoeType === 'flip_flop') {
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-8, 4); ctx.lineTo(0, -3); ctx.lineTo(8, 4);
+      ctx.stroke();
+    } else if (shSrc.shoeType === 'sneaker_black_white') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-12, 3, 24, 3);
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawLobbyScreen() {
+  drawWorld();
+  drawProfileTopLeft();
+
+  const sideW = 148;
+  const sideH = 44;
+  const sideX = 22;
+  const storeY = H * 0.38;
+  const vaultY = storeY + 54;
+  const settingsY = vaultY + 54;
+
+  lobbyButtons.store = { x: sideX, y: storeY, w: sideW, h: sideH };
+  lobbyButtons.vault = { x: sideX, y: vaultY, w: sideW, h: sideH };
+  lobbyButtons.settings = { x: sideX, y: settingsY, w: sideW, h: sideH };
+
+  ctx.save();
+  ctx.fillStyle = lobbySystem.screen === 'store' ? 'rgba(245, 159, 0, 0.92)' : 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(255, 212, 59, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(sideX, storeY, sideW, sideH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 15px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('LOJA', sideX + sideW * 0.5, storeY + 27);
+
+  ctx.fillStyle = lobbySystem.screen === 'vault' ? 'rgba(56, 217, 169, 0.92)' : 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(56, 217, 169, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(sideX, vaultY, sideW, sideH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 15px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('COFRE', sideX + sideW * 0.5, vaultY + 27);
+
+  ctx.fillStyle = settingsState.open ? 'rgba(116, 143, 252, 0.92)' : 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(116, 143, 252, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(sideX, settingsY, sideW, sideH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('CONFIGURAÇÕES', sideX + sideW * 0.5, settingsY + 27);
+
+  drawFrontLobbyCharacter(W * 0.5, WORLD.groundY + 4, getEquippedSkin());
+
+  const playW = 230;
+  const playH = 56;
+  const playX = W - playW - 28;
+  const playY = H - playH - 28;
+  lobbyButtons.play = { x: playX, y: playY, w: playW, h: playH };
+
+  ctx.fillStyle = '#f59f00';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(playX, playY, playW, playH, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('INICIAR PARTIDA', playX + playW * 0.5, playY + 35);
+
+  if (lobbySystem.statusTimer > 0 && lobbySystem.statusMessage) {
+    ctx.fillStyle = 'rgba(15, 20, 28, 0.82)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(W * 0.5 - 205, 22, 410, 36, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffd43b';
+    ctx.font = 'bold 13px Arial';
+    ctx.fillText(lobbySystem.statusMessage, W * 0.5, 45);
+  }
+
+  ctx.restore();
+}
+
+function drawSettingsOverlay() {
+  if (!settingsState.open) return;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.84)';
+  ctx.fillRect(0, 0, W, H);
+
+  const panelW = Math.min(540, W - 64);
+  const panelH = 290;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5;
+
+  ctx.fillStyle = 'rgba(16, 22, 32, 0.96)';
+  ctx.strokeStyle = 'rgba(116, 143, 252, 0.9)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px Arial';
+  ctx.fillText('CONFIGURAÇÕES — CONTROLES', panelX + 22, panelY + 36);
+
+  const closeW = 110;
+  const closeH = 34;
+  const closeX = panelX + panelW - closeW - 18;
+  const closeY = panelY + 14;
+  lobbyButtons.back = { x: closeX, y: closeY, w: closeW, h: closeH };
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(closeX, closeY, closeW, closeH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('FECHAR', closeX + closeW * 0.5, closeY + 21);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 14px Arial';
+  ctx.fillText('ESCOLHA O TIPO DE CONTROLE:', panelX + 22, panelY + 86);
+
+  const btnW = (panelW - 60) * 0.5;
+  const btnH = 64;
+  const btnY = panelY + 106;
+  const mobX = panelX + 22;
+  const kbmX = mobX + btnW + 16;
+
+  lobbyButtons.modeMobileBtn = { x: mobX, y: btnY, w: btnW, h: btnH };
+  lobbyButtons.modeKbMouseBtn = { x: kbmX, y: btnY, w: btnW, h: btnH };
+
+  const isMob = settingsState.controlMode === 'mobile';
+
+  ctx.fillStyle = isMob ? 'rgba(56, 217, 169, 0.25)' : 'rgba(255, 255, 255, 0.05)';
+  ctx.strokeStyle = isMob ? '#38d9a9' : 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = isMob ? 2.5 : 1.5;
+  ctx.beginPath();
+  ctx.roundRect(mobX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = isMob ? '#38d9a9' : '#ffffff';
+  ctx.font = 'bold 16px Arial';
+  ctx.fillText('MOBILE', mobX + btnW * 0.5, btnY + 28);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '11px Arial';
+  ctx.fillText('Analógico, Pulo e Tiro Touch', mobX + btnW * 0.5, btnY + 48);
+
+  ctx.fillStyle = !isMob ? 'rgba(116, 143, 252, 0.25)' : 'rgba(255, 255, 255, 0.05)';
+  ctx.strokeStyle = !isMob ? '#748ffc' : 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = !isMob ? 2.5 : 1.5;
+  ctx.beginPath();
+  ctx.roundRect(kbmX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = !isMob ? '#748ffc' : '#ffffff';
+  ctx.font = 'bold 16px Arial';
+  ctx.fillText('TECLADO E MOUSE', kbmX + btnW * 0.5, btnY + 28);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '11px Arial';
+  ctx.fillText('A/D ou Setas + Espaço + HUD', kbmX + btnW * 0.5, btnY + 48);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 12px Arial';
+  ctx.fillText(`Modo atual: ${isMob ? 'Mobile' : 'Teclado e Mouse'}  •  Tela cheia ativa ao interagir`, panelX + panelW * 0.5, panelY + 216);
+
+  ctx.restore();
+}
+
+function drawVaultOverlay() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.84)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawProfileTopLeft();
+
+  const panelW = Math.min(940, W - 48);
+  const panelH = 468;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5 + 14;
+
+  ctx.fillStyle = 'rgba(16, 22, 32, 0.96)';
+  ctx.strokeStyle = 'rgba(56, 217, 169, 0.88)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px Arial';
+  ctx.fillText('COFRE — MONTAGEM POR PARTES', panelX + 22, panelY + 34);
+
+  const defW = 148;
+  const defH = 34;
+  const defX = panelX + panelW - defW - 166;
+  const defY = panelY + 14;
+  lobbyButtons.defaultBtn = { x: defX, y: defY, w: defW, h: defH };
+
+  ctx.fillStyle = 'rgba(255, 212, 59, 0.18)';
+  ctx.strokeStyle = 'rgba(255, 212, 59, 0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(defX, defY, defW, defH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('VISUAL PADRÃO', defX + defW * 0.5, defY + 21);
+
+  const backW = 136;
+  const backH = 34;
+  const backX = panelX + panelW - backW - 20;
+  const backY = panelY + 14;
+  lobbyButtons.back = { x: backX, y: backY, w: backW, h: backH };
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(backX, backY, backW, backH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('VOLTAR AO LOBBY', backX + backW * 0.5, backY + 21);
+
+  lobbyButtons.tabs = [];
+  const tabX = panelX + 20;
+  const tabW = 166;
+  const tabH = 54;
+  const tabStartY = panelY + 62;
+
+  for (let i = 0; i < VAULT_CATEGORIES.length; i++) {
+    const cat = VAULT_CATEGORIES[i];
+    const ty = tabStartY + i * (tabH + 8);
+    const active = vaultState.activeCategory === cat.id;
+
+    lobbyButtons.tabs.push({ x: tabX, y: ty, w: tabW, h: tabH, catId: cat.id });
+
+    ctx.fillStyle = active ? 'rgba(56, 217, 169, 0.24)' : 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = active ? '#38d9a9' : 'rgba(255, 255, 255, 0.2)';
+    ctx.lineWidth = active ? 2 : 1.2;
+    ctx.beginPath();
+    ctx.roundRect(tabX, ty, tabW, tabH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    const curPart = findPart(cat.id, player.loadout[cat.id]);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = active ? '#38d9a9' : '#e2e8f0';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(cat.label, tabX + 10, ty + 20);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11px Arial';
+    ctx.fillText((curPart ? curPart.name : '-').slice(0, 22), tabX + 10, ty + 39);
+  }
+
+  const gridX = tabX + tabW + 16;
+  const gridY = panelY + 62;
+  const previewW = 220;
+  const gridW = panelW - (gridX - panelX) - previewW - 34;
+  const gridH = panelH - 82;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(gridX, gridY, gridW, gridH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  lobbyButtons.cards = [];
+  const allItems = VAULT_PARTS[vaultState.activeCategory] || [];
+  const perPage = 4;
+  const totalPages = Math.max(1, Math.ceil(allItems.length / perPage));
+  vaultState.page = Math.max(0, Math.min(totalPages - 1, vaultState.page));
+  const startIdx = vaultState.page * perPage;
+  const items = allItems.slice(startIdx, startIdx + perPage);
+
+  const cols = 2;
+  const gap = 12;
+  const cellW = (gridW - 28 - gap * (cols - 1)) / cols;
+  const cellH = 142;
+
+  for (let i = 0; i < items.length; i++) {
+    const part = items[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const cx = gridX + 14 + col * (cellW + gap);
+    const cy = gridY + 14 + row * (cellH + gap);
+    const equipped = player.loadout[vaultState.activeCategory] === part.id;
+
+    lobbyButtons.cards.push({
+      x: cx,
+      y: cy,
+      w: cellW,
+      h: cellH,
+      category: vaultState.activeCategory,
+      partId: part.id,
+      mode: 'vault'
+    });
+
+    ctx.fillStyle = equipped ? 'rgba(56, 217, 169, 0.18)' : 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = equipped ? '#38d9a9' : 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = equipped ? 2.2 : 1.2;
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, cellW, cellH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    drawPartIconMini(cx + cellW * 0.5, cy + 44, vaultState.activeCategory, part);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(part.name.slice(0, 28), cx + cellW * 0.5, cy + 92);
+
+    ctx.fillStyle = equipped ? '#38d9a9' : '#94a3b8';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(equipped ? 'EQUIPADA' : 'TOQUE P/ EQUIPAR', cx + cellW * 0.5, cy + 116);
+  }
+
+  // Controles de paginação do Cofre quando houver mais de 4 itens
+  const navY = gridY + gridH - 42;
+  const navBtnW = 108;
+  const navBtnH = 30;
+  lobbyButtons.prevPageBtn = { x: gridX + 14, y: navY, w: navBtnW, h: navBtnH };
+  lobbyButtons.nextPageBtn = { x: gridX + gridW - navBtnW - 14, y: navY, w: navBtnW, h: navBtnH };
+
+  ctx.fillStyle = vaultState.page > 0 ? 'rgba(56, 217, 169, 0.22)' : 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = vaultState.page > 0 ? '#38d9a9' : 'rgba(255, 255, 255, 0.2)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(lobbyButtons.prevPageBtn.x, navY, navBtnW, navBtnH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = vaultState.page > 0 ? '#ffffff' : '#64748b';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('< ANTERIOR', lobbyButtons.prevPageBtn.x + navBtnW * 0.5, navY + 19);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 12px Arial';
+  ctx.fillText(`PÁGINA ${vaultState.page + 1} / ${totalPages}`, gridX + gridW * 0.5, navY + 19);
+
+  ctx.fillStyle = vaultState.page < totalPages - 1 ? 'rgba(56, 217, 169, 0.22)' : 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = vaultState.page < totalPages - 1 ? '#38d9a9' : 'rgba(255, 255, 255, 0.2)';
+  ctx.beginPath();
+  ctx.roundRect(lobbyButtons.nextPageBtn.x, navY, navBtnW, navBtnH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = vaultState.page < totalPages - 1 ? '#ffffff' : '#64748b';
+  ctx.fillText('PRÓXIMA >', lobbyButtons.nextPageBtn.x + navBtnW * 0.5, navY + 19);
+
+  // Preview em tempo real
+  const prevX = gridX + gridW + 14;
+  const prevY = gridY;
+  const prevH = gridH;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(prevX, prevY, previewW, prevH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 12px Arial';
+  ctx.fillText('PREVIEW EM TEMPO REAL', prevX + previewW * 0.5, prevY + 24);
+
+  drawFrontLobbyCharacter(prevX + previewW * 0.5, prevY + prevH - 28, getEquippedSkin());
+
+  ctx.restore();
+}
+
+function drawStoreOrVaultOverlay(mode) {
+  if (mode === 'vault') {
+    drawVaultOverlay();
+    return;
+  }
+
+  const perPage = 3;
+  const totalPages = Math.max(1, Math.ceil(STORE_SKIN_IDS.length / perPage));
+  storeState.page = Math.max(0, Math.min(totalPages - 1, storeState.page));
+  const ids = STORE_SKIN_IDS.slice(storeState.page * perPage, storeState.page * perPage + perPage);
+
+  lobbyButtons.tabs = [];
+  lobbyButtons.defaultBtn = { x: 0, y: 0, w: 0, h: 0 };
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.82)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawProfileTopLeft();
+
+  const panelW = Math.min(860, W - 64);
+  const panelH = 450;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5 + 12;
+
+  ctx.fillStyle = 'rgba(18, 24, 34, 0.96)';
+  ctx.strokeStyle = 'rgba(255, 212, 59, 0.85)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 21px Arial';
+  ctx.fillText('LOJA — CONJUNTOS COMPLETOS 360°', panelX + 24, panelY + 38);
+
+  const backW = 136;
+  const backH = 38;
+  const backX = panelX + panelW - backW - 20;
+  const backY = panelY + 14;
+  lobbyButtons.back = { x: backX, y: backY, w: backW, h: backH };
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(backX, backY, backW, backH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('VOLTAR AO LOBBY', backX + backW * 0.5, backY + 24);
+
+  lobbyButtons.cards = [];
+  const gap = 18;
+  const cardW = (panelW - 48 - gap * (perPage - 1)) / perPage;
+  const cardH = 306;
+  const cardY = panelY + 72;
+
+  for (let i = 0; i < ids.length; i++) {
+    const skin = SKINS[ids[i]];
+    if (!skin) continue;
+    const cx = panelX + 24 + i * (cardW + gap);
+    const isEquipped = player.equippedSkinId === skin.id;
+
+    ctx.fillStyle = isEquipped ? 'rgba(56, 217, 169, 0.14)' : 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = isEquipped ? '#38d9a9' : 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = isEquipped ? 2.5 : 1.5;
+    ctx.beginPath();
+    ctx.roundRect(cx, cardY, cardW, cardH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    drawSkinPreviewMini(cx + cardW * 0.5, cardY + 104, skin);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px Arial';
+    ctx.fillText(skin.name, cx + cardW * 0.5, cardY + 166);
+
+    ctx.fillStyle = '#ffd43b';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(`${skin.tag} • ${skin.priceLabel}`, cx + cardW * 0.5, cardY + 188);
+
+    const actionW = Math.min(180, cardW - 28);
+    const actionH = 38;
+    const actionX = cx + cardW * 0.5 - actionW * 0.5;
+    const actionY = cardY + cardH - 56;
+
+    lobbyButtons.cards.push({
+      x: actionX,
+      y: actionY,
+      w: actionW,
+      h: actionH,
+      skinId: skin.id,
+      mode: 'store'
+    });
+
+    ctx.fillStyle = isEquipped ? '#2b8a3e' : '#e67700';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(actionX, actionY, actionW, actionH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px Arial';
+    const btnLabel = isEquipped ? 'EQUIPADA' : 'EQUIPAR CONJUNTO';
+    ctx.fillText(btnLabel, actionX + actionW * 0.5, actionY + 24);
+  }
+
+  // Paginação da Loja
+  const navY = panelY + panelH - 48;
+  const navBtnW = 130;
+  const navBtnH = 32;
+  lobbyButtons.prevPageBtn = { x: panelX + 24, y: navY, w: navBtnW, h: navBtnH };
+  lobbyButtons.nextPageBtn = { x: panelX + panelW - navBtnW - 24, y: navY, w: navBtnW, h: navBtnH };
+
+  ctx.fillStyle = storeState.page > 0 ? 'rgba(245, 159, 0, 0.25)' : 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = storeState.page > 0 ? '#ffd43b' : 'rgba(255, 255, 255, 0.2)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(lobbyButtons.prevPageBtn.x, navY, navBtnW, navBtnH, 7);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = storeState.page > 0 ? '#ffffff' : '#64748b';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('< ANTERIOR', lobbyButtons.prevPageBtn.x + navBtnW * 0.5, navY + 20);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(`PÁGINA ${storeState.page + 1} / ${totalPages}`, panelX + panelW * 0.5, navY + 20);
+
+  ctx.fillStyle = storeState.page < totalPages - 1 ? 'rgba(245, 159, 0, 0.25)' : 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = storeState.page < totalPages - 1 ? '#ffd43b' : 'rgba(255, 255, 255, 0.2)';
+  ctx.beginPath();
+  ctx.roundRect(lobbyButtons.nextPageBtn.x, navY, navBtnW, navBtnH, 7);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = storeState.page < totalPages - 1 ? '#ffffff' : '#64748b';
+  ctx.fillText('PRÓXIMA >', lobbyButtons.nextPageBtn.x + navBtnW * 0.5, navY + 20);
+
+  ctx.restore();
+}
+
+// ==================== MIRA LIVRE E BOTÃO ANALÓGICO DE TIRO ====================
+function drawAimReticle() {
+  if (!player.m1014Equipped || !fireStick.active || roundSystem.phase !== 'combat') return;
+
+  const spreadRadius = Math.max(12, Math.min(42, 12 + m1014Combat.spread * 125));
+  ctx.save();
+  ctx.translate(m1014Combat.aimX, m1014Combat.aimY);
+
+  ctx.strokeStyle = m1014Combat.reloading
+    ? 'rgba(255, 200, 90, 0.8)'
+    : (m1014Combat.snappedTarget ? 'rgba(255, 75, 75, 0.96)' : 'rgba(255, 255, 255, 0.88)');
+  ctx.lineWidth = m1014Combat.snappedTarget ? 2.6 : 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, spreadRadius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = m1014Combat.reloading ? '#ffc85a' : '#ff4d4d';
+  ctx.beginPath();
+  ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawFireStick() {
+  if (!player.m1014Equipped || !isMobileControlsEnabled()) return;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 24, 32, 0.36)';
+  ctx.strokeStyle = fireStick.active ? 'rgba(255, 195, 75, 0.72)' : 'rgba(255, 255, 255, 0.36)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(fireStick.baseX, fireStick.baseY, fireStick.outerR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.translate(fireStick.knobX, fireStick.knobY);
+  ctx.fillStyle = fireStick.active ? 'rgba(255, 185, 55, 0.62)' : 'rgba(235, 240, 248, 0.38)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, fireStick.knobR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-6, 5);
+  ctx.lineTo(4, -5);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(6, -7, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ==================== HUD DE ROUND E CONTAGEM ====================
+function drawRoundHUD() {
+  const totalSec = Math.max(0, Math.ceil(roundSystem.roundTimeLeft));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  const timeText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  ctx.save();
+  const boxW = 240;
+  const boxH = 66;
+  const boxX = W * 0.5 - boxW * 0.5;
+  const boxY = 14;
+
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.62)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText(`ROUND ${roundSystem.roundNumber}   |   VOCÊ ${roundSystem.playerRoundScore} x ${roundSystem.enemyRoundScore} INIMIGO`, W * 0.5, boxY + 18);
+
+  ctx.fillStyle = totalSec <= 30 ? '#ff6b6b' : '#ffd166';
+  ctx.font = 'bold 18px Arial';
+  ctx.fillText(timeText, W * 0.5, boxY + 42);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 10px Arial';
+  ctx.fillText(`PLACAR DE ROUNDS (ALVO ${roundSystem.winsToWinMatch})`, W * 0.5, boxY + 58);
+
+  const hpW = 160;
+  const hpH = 12;
+
+  const pHpRatio = Math.max(0, Math.min(1, player.hp / player.maxHp));
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.58)';
+  ctx.beginPath();
+  ctx.roundRect(22, 18, hpW, hpH, 5);
+  ctx.fill();
+  ctx.fillStyle = '#38d9a9';
+  ctx.beginPath();
+  ctx.roundRect(22, 18, hpW * pHpRatio, hpH, 5);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.strokeRect(22, 18, hpW, hpH);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'left';
+  ctx.fillText(`VOCÊ: ${Math.ceil(player.hp)}/${player.maxHp}  |  🪙 ${walletSystem.coins}`, 22, 43);
+
+  const exitW = 72;
+  const exitH = 26;
+  const exitX = 22;
+  const exitY = 50;
+  exitMatchBtnRect = { x: exitX, y: exitY, w: exitW, h: exitH };
+
+  ctx.fillStyle = 'rgba(224, 49, 49, 0.85)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(exitX, exitY, exitW, exitH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('SAIR', exitX + exitW * 0.5, exitY + 17);
+
+  const cfgW = 76;
+  const cfgH = 26;
+  const cfgX = exitX + exitW + 8;
+  const cfgY = 50;
+  matchSettingsBtnRect = { x: cfgX, y: cfgY, w: cfgW, h: cfgH };
+
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(116, 143, 252, 0.75)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(cfgX, cfgY, cfgW, cfgH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('CONTROLES', cfgX + cfgW * 0.5, cfgY + 17);
+
+  if (roundSystem.phase === 'prep') {
+    const prepNum = Math.max(1, Math.ceil(roundSystem.prepTimer));
+    ctx.fillStyle = 'rgba(15, 18, 24, 0.65)';
+    ctx.beginPath();
+    ctx.roundRect(W * 0.5 - 150, H * 0.28, 300, 74, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 85, 95, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff858d';
+    ctx.font = 'bold 13px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('PREPARAÇÃO DO ROUND', W * 0.5, H * 0.28 + 24);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px Arial';
+    ctx.fillText(`${prepNum}`, W * 0.5, H * 0.28 + 58);
+  } else if (roundSystem.phase === 'round_end') {
+    const nextRoundSec = Math.max(1, Math.ceil(roundSystem.roundEndDuration - roundSystem.roundEndTimer));
+    ctx.fillStyle = 'rgba(15, 18, 24, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(W * 0.5 - 210, H * 0.26, 420, 74, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 212, 59, 0.82)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = roundSystem.endReason === 'timeout' ? '#ff7b7b' : '#ffd43b';
+    ctx.font = 'bold 16px Arial';
+    ctx.textAlign = 'center';
+    const titleEnd = roundSystem.endReason === 'timeout'
+      ? 'TEMPO ESGOTADO (5:00) — AMBOS ELIMINADOS'
+      : `ROUND ${roundSystem.roundNumber} CONCLUÍDO`;
+    ctx.fillText(titleEnd, W * 0.5, H * 0.26 + 27);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 13px Arial';
+    ctx.fillText(`Próximo round em ${nextRoundSec}s — Movimentação livre`, W * 0.5, H * 0.26 + 53);
+  }
+
+  ctx.restore();
+}
+
+function drawMatchEndOverlay() {
+  if (roundSystem.phase !== 'match_end' || !roundSystem.matchWinner) return;
+
+  const isBooyah = roundSystem.matchWinner === 'player';
+  const bannerText = isBooyah ? 'BOOYAH' : 'DERROTA';
+  const accentColor = isBooyah ? '#ffd43b' : '#ff5252';
+  const glowColor = isBooyah ? 'rgba(245, 159, 0, 0.26)' : 'rgba(224, 49, 49, 0.26)';
+  const borderColor = isBooyah ? 'rgba(255, 212, 59, 0.92)' : 'rgba(255, 82, 82, 0.92)';
+
+  ctx.save();
+  const backdrop = ctx.createRadialGradient(W * 0.5, H * 0.5, 40, W * 0.5, H * 0.5, Math.max(W, H) * 0.65);
+  backdrop.addColorStop(0, 'rgba(10, 15, 24, 0.72)');
+  backdrop.addColorStop(1, 'rgba(5, 8, 14, 0.90)');
+  ctx.fillStyle = backdrop;
+  ctx.fillRect(0, 0, W, H);
+
+  const panelW = Math.min(540, W - 48);
+  const panelH = 310;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5;
+
+  ctx.fillStyle = 'rgba(15, 21, 32, 0.96)';
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  const headerGrad = ctx.createLinearGradient(panelX, panelY, panelX + panelW, panelY + 88);
+  headerGrad.addColorStop(0, isBooyah ? 'rgba(245, 159, 0, 0.32)' : 'rgba(224, 49, 49, 0.32)');
+  headerGrad.addColorStop(0.5, glowColor);
+  headerGrad.addColorStop(1, 'rgba(15, 21, 32, 0.0)');
+  ctx.fillStyle = headerGrad;
+  ctx.beginPath();
+  ctx.roundRect(panelX + 2, panelY + 2, panelW - 4, 88, [14, 14, 0, 0]);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 11px Arial';
+  ctx.fillText(isBooyah ? 'VITÓRIA DA EQUIPE' : 'FIM DA PARTIDA', W * 0.5, panelY + 24);
+
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+  ctx.font = 'bold 50px Arial';
+  ctx.strokeText(bannerText, W * 0.5, panelY + 72);
+  ctx.fillStyle = accentColor;
+  ctx.fillText(bannerText, W * 0.5, panelY + 72);
+
+  const statsW = panelW - 56;
+  const statsH = 82;
+  const statsX = panelX + 28;
+  const statsY = panelY + 94;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(statsX, statsY, statsW, statsH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 17px Arial';
+  ctx.fillText(`PLACAR DE ROUNDS: VOCÊ ${roundSystem.playerRoundScore}  x  ${roundSystem.enemyRoundScore} INIMIGO`, W * 0.5, statsY + 30);
+
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 13px Arial';
+  const coinLine = isBooyah
+    ? `RECOMPENSA: +100 MOEDAS  •  SALDO ATUAL: ${walletSystem.coins} MOEDAS`
+    : `ROUNDS VENCIDOS: ${roundSystem.playerRoundScore}/${roundSystem.winsToWinMatch}  •  SALDO ATUAL: ${walletSystem.coins} MOEDAS`;
+  ctx.fillText(coinLine, W * 0.5, statsY + 58);
+
+  const gap = 14;
+  const btnW = (statsW - gap) * 0.5;
+  const btnH = 48;
+  const btnY = panelY + panelH - 74;
+  const retryX = statsX;
+  const lobbyX = statsX + btnW + gap;
+
+  restartMatchBtnRect = { x: retryX, y: btnY, w: btnW, h: btnH };
+  lobbyMatchBtnRect = { x: lobbyX, y: btnY, w: btnW, h: btnH };
+
+  ctx.fillStyle = isBooyah ? '#f59f00' : '#e03131';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(retryX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 15px Arial';
+  ctx.fillText('JOGAR NOVAMENTE', retryX + btnW * 0.5, btnY + 29);
+
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(lobbyX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 15px Arial';
+  ctx.fillText('VOLTAR AO LOBBY', lobbyX + btnW * 0.5, btnY + 29);
+
+  ctx.restore();
+}
+
+// ==================== HUD E CONTROLES ====================
+function drawHUD() {
+  drawRoundHUD();
+
+  const hudW = 245;
+  const hudH = 88;
+  const hudX = W - hudW - 22;
+  const hudY = 18;
+
+  ctx.save();
+  ctx.fillStyle = player.m1014Equipped ? 'rgba(215, 222, 232, 0.24)' : 'rgba(215, 222, 232, 0.16)';
+  ctx.strokeStyle = player.m1014Equipped ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 1.5;
+
+  ctx.beginPath();
+  ctx.roundRect(hudX, hudY, hudW, 50, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.lineWidth = 2.4;
+  const infX = hudX + 24;
+  const infY = hudY + 25;
+  ctx.beginPath();
+  ctx.moveTo(infX, infY);
+  ctx.bezierCurveTo(infX - 9, infY - 9, infX - 16, infY + 9, infX, infY);
+  ctx.bezierCurveTo(infX + 9, infY - 9, infX + 16, infY + 9, infX, infY);
+  ctx.stroke();
+
+  if (player.weaponSlots[0].name === 'M1014') {
+    drawM1014(hudX + hudW * 0.58, hudY + 26, 1.32, -0.04);
+  } else {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.font = 'bold 12px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('PUNHO', hudX + hudW * 0.56, hudY + 30);
+  }
+
+  ctx.textAlign = 'right';
+  if (m1014Combat.reloading) {
+    ctx.fillStyle = '#ffd166';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText('RECARREGANDO', hudX + hudW - 10, hudY + 18);
+
+    const prog = Math.min(1, m1014Combat.reloadTimer / m1014Combat.reloadDuration);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillRect(hudX + hudW - 88, hudY + 25, 78, 6);
+    ctx.fillStyle = '#ffd166';
+    ctx.fillRect(hudX + hudW - 88, hudY + 25, 78 * prog, 6);
+  } else {
+    ctx.fillStyle = m1014Combat.ammo <= 2 ? '#ff6b6b' : '#ffffff';
+    ctx.font = 'bold 13px Arial';
+    ctx.fillText(`${m1014Combat.ammo}/${m1014Combat.magSize}`, hudX + hudW - 10, hudY + 20);
+  }
+
+  const subW = (hudW - 4) / 2;
+  const subY = hudY + 54;
+  m1014HudRect = { x: hudX, y: subY, w: subW, h: 34 };
+  rightSubSlotRect = { x: hudX + subW + 4, y: subY, w: subW, h: 34 };
+
+  const leftHasM1014 = player.weaponSlots[1].name === 'M1014';
+  ctx.fillStyle = leftHasM1014 ? 'rgba(215, 222, 232, 0.22)' : 'rgba(215, 222, 232, 0.12)';
+  ctx.strokeStyle = leftHasM1014 ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.22)';
+  ctx.beginPath();
+  ctx.roundRect(hudX, subY, subW, 34, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (leftHasM1014) {
+    drawM1014(hudX + subW * 0.5, subY + 18, 0.86, -0.05);
+  }
+
+  const rightHasPunho = player.weaponSlots[2].name === 'PUNHO';
+  ctx.fillStyle = rightHasPunho ? 'rgba(215, 222, 232, 0.22)' : 'rgba(215, 222, 232, 0.12)';
+  ctx.strokeStyle = rightHasPunho ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.22)';
+  ctx.beginPath();
+  ctx.roundRect(hudX + subW + 4, subY, subW, 34, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (rightHasPunho) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.font = 'bold 11px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('PUNHO', rightSubSlotRect.x + subW * 0.5, subY + 21);
+  }
+
+  ctx.restore();
+}
+
+function drawControls() {
+  if (!isMobileControlsEnabled()) return;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 24, 32, 0.36)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(joystick.baseX, joystick.baseY, joystick.outerR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+  ctx.beginPath();
+  ctx.moveTo(joystick.baseX - joystick.outerR + 12, joystick.baseY);
+  ctx.lineTo(joystick.baseX - joystick.outerR + 22, joystick.baseY - 7);
+  ctx.lineTo(joystick.baseX - joystick.outerR + 22, joystick.baseY + 7);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(joystick.baseX + joystick.outerR - 12, joystick.baseY);
+  ctx.lineTo(joystick.baseX + joystick.outerR - 22, joystick.baseY - 7);
+  ctx.lineTo(joystick.baseX + joystick.outerR - 22, joystick.baseY + 7);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = joystick.active ? 'rgba(255, 255, 255, 0.55)' : 'rgba(235, 240, 248, 0.38)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(joystick.knobX, joystick.knobY, joystick.knobR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = jumpBtn.pressed ? 'rgba(255, 255, 255, 0.46)' : 'rgba(20, 24, 32, 0.36)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(jumpBtn.x, jumpBtn.y, jumpBtn.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(jumpBtn.x - 15, jumpBtn.y + 7);
+  ctx.lineTo(jumpBtn.x, jumpBtn.y - 10);
+  ctx.lineTo(jumpBtn.x + 15, jumpBtn.y + 7);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// ==================== ENTRADAS (TOUCH, MOUSE E TECLADO) ====================
+function getCanvasPoint(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (clientX - rect.left) * (W / rect.width),
+    y: (clientY - rect.top) * (H / rect.height)
+  };
+}
+
+function isInsideRect(px, py, rect) {
+  return rect && px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+}
+
+function handleLobbyPointerDown(p) {
+  requestGameFullscreen();
+
+  if (settingsState.open) {
+    if (isInsideRect(p.x, p.y, lobbyButtons.back)) {
+      playUiClickSound();
+      settingsState.open = false;
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.modeMobileBtn)) {
+      playUiClickSound();
+      setControlMode('mobile');
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.modeKbMouseBtn)) {
+      playUiClickSound();
+      setControlMode('keyboard_mouse');
+      return true;
+    }
+    return true;
+  }
+
+  if (lobbySystem.screen === 'vault') {
+    if (isInsideRect(p.x, p.y, lobbyButtons.back)) {
+      playUiClickSound();
+      lobbySystem.screen = 'lobby';
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.defaultBtn)) {
+      playUiClickSound();
+      resetLoadoutToDefault();
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.prevPageBtn)) {
+      playUiClickSound();
+      vaultState.page = Math.max(0, vaultState.page - 1);
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.nextPageBtn)) {
+      playUiClickSound();
+      vaultState.page += 1;
+      return true;
+    }
+    for (let tab of lobbyButtons.tabs) {
+      if (isInsideRect(p.x, p.y, tab)) {
+        playUiClickSound();
+        vaultState.activeCategory = tab.catId;
+        vaultState.page = 0;
+        return true;
+      }
+    }
+    for (let card of lobbyButtons.cards) {
+      if (isInsideRect(p.x, p.y, card) && card.mode === 'vault') {
+        playUiClickSound();
+        player.loadout[card.category] = card.partId;
+        const partObj = findPart(card.category, card.partId);
+        lobbySystem.statusMessage = `${partObj ? partObj.name : 'Peça'} equipada!`;
+        lobbySystem.statusTimer = 2.0;
+        return true;
+      }
+    }
+    return true;
+  }
+
+  if (lobbySystem.screen === 'store') {
+    if (isInsideRect(p.x, p.y, lobbyButtons.back)) {
+      playUiClickSound();
+      lobbySystem.screen = 'lobby';
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.prevPageBtn)) {
+      playUiClickSound();
+      storeState.page = Math.max(0, storeState.page - 1);
+      return true;
+    }
+    if (isInsideRect(p.x, p.y, lobbyButtons.nextPageBtn)) {
+      playUiClickSound();
+      storeState.page += 1;
+      return true;
+    }
+    for (let card of lobbyButtons.cards) {
+      if (isInsideRect(p.x, p.y, card) && card.mode === 'store') {
+        playUiClickSound();
+        applyPresetToLoadout(card.skinId);
+        lobbySystem.statusMessage = `Conjunto ${SKINS[card.skinId].name} equipado!`;
+        lobbySystem.statusTimer = 2.2;
+        return true;
+      }
+    }
+    return true;
+  }
+
+  if (isInsideRect(p.x, p.y, lobbyButtons.store)) {
+    playUiClickSound();
+    storeState.page = 0;
+    lobbySystem.screen = 'store';
+    return true;
+  }
+  if (isInsideRect(p.x, p.y, lobbyButtons.vault)) {
+    playUiClickSound();
+    vaultState.page = 0;
+    lobbySystem.screen = 'vault';
+    return true;
+  }
+  if (isInsideRect(p.x, p.y, lobbyButtons.settings)) {
+    playUiClickSound();
+    settingsState.returnScreen = 'lobby';
+    settingsState.open = true;
+    return true;
+  }
+  if (isInsideRect(p.x, p.y, lobbyButtons.play)) {
+    playUiClickSound();
+    enterMatchFromLobby();
+    return true;
+  }
+  return false;
+}
+
+function updateJoystickFromPoint(px, py) {
+  const dx = px - joystick.baseX;
+  const dy = py - joystick.baseY;
+  const dist = Math.hypot(dx, dy);
+  const maxDist = joystick.outerR - 8;
+
+  if (dist > maxDist) {
+    joystick.knobX = joystick.baseX + (dx / dist) * maxDist;
+    joystick.knobY = joystick.baseY + (dy / dist) * maxDist;
+  } else {
+    joystick.knobX = px;
+    joystick.knobY = py;
+  }
+
+  const normX = (joystick.knobX - joystick.baseX) / maxDist;
+  joystick.valueX = Math.abs(normX) < 0.14 ? 0 : Math.max(-1, Math.min(1, normX));
+}
+
+function updateFireStickFromPoint(px, py) {
+  const dx = px - fireStick.baseX;
+  const dy = py - fireStick.baseY;
+  const dist = Math.hypot(dx, dy);
+  const maxDist = fireStick.outerR - 6;
+
+  if (dist > maxDist) {
+    fireStick.knobX = fireStick.baseX + (dx / dist) * maxDist;
+    fireStick.knobY = fireStick.baseY + (dy / dist) * maxDist;
+  } else {
+    fireStick.knobX = px;
+    fireStick.knobY = py;
+  }
+
+  fireStick.magnitude = Math.min(1, dist / maxDist);
+  if (dist > 6) {
+    fireStick.dirX = dx / dist;
+    fireStick.dirY = dy / dist;
+    player.facing = fireStick.dirX >= 0 ? 1 : -1;
+    const localX = Math.abs(fireStick.dirX);
+    m1014Combat.aimAngle = Math.max(-0.92, Math.min(0.62, Math.atan2(fireStick.dirY, localX)));
+  } else {
+    fireStick.dirX = player.facing;
+    fireStick.dirY = 0;
+    m1014Combat.aimAngle = 0;
+  }
+}
+
+function triggerJump() {
+  if (player.onGround) {
+    player.vy = player.jumpForce;
+    player.onGround = false;
+    playSoundEffect('in_jump', 0.85);
+  }
+}
+
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  ensureAudioContext();
+  for (let t of e.changedTouches) {
+    const p = getCanvasPoint(t.clientX, t.clientY);
+
+    if (lobbySystem.screen !== 'match') {
+      handleLobbyPointerDown(p);
+      continue;
+    }
+
+    if (settingsState.open) {
+      handleLobbyPointerDown(p);
+      continue;
+    }
+
+    if (isInsideRect(p.x, p.y, exitMatchBtnRect)) {
+      playUiClickSound();
+      exitMatchToLobby();
+      continue;
+    }
+
+    if (isInsideRect(p.x, p.y, matchSettingsBtnRect)) {
+      playUiClickSound();
+      settingsState.returnScreen = 'match';
+      settingsState.open = true;
+      continue;
+    }
+
+    if (roundSystem.phase === 'match_end') {
+      if (isInsideRect(p.x, p.y, restartMatchBtnRect)) {
+        playUiClickSound();
+        resetMatch();
+      } else if (isInsideRect(p.x, p.y, lobbyMatchBtnRect)) {
+        playUiClickSound();
+        exitMatchToLobby();
+      }
+      continue;
+    }
+
+    if (p.x >= m1014HudRect.x && p.x <= m1014HudRect.x + m1014HudRect.w &&
+        p.y >= m1014HudRect.y && p.y <= m1014HudRect.y + m1014HudRect.h) {
+      playUiClickSound();
+      startM1014Draw();
+      continue;
+    }
+
+    if (p.x >= rightSubSlotRect.x && p.x <= rightSubSlotRect.x + rightSubSlotRect.w &&
+        p.y >= rightSubSlotRect.y && p.y <= rightSubSlotRect.y + rightSubSlotRect.h) {
+      playUiClickSound();
+      swapFromRightSubSlot();
+      continue;
+    }
+
+    if (!isMobileControlsEnabled()) continue;
+
+    const dJump = Math.hypot(p.x - jumpBtn.x, p.y - jumpBtn.y);
+    if (dJump <= jumpBtn.r + 18 && jumpBtn.touchId === null) {
+      jumpBtn.pressed = true;
+      jumpBtn.touchId = t.identifier;
+      triggerJump();
+      continue;
+    }
+
+    if (player.m1014Equipped && fireStick.touchId === null) {
+      const dFire = Math.hypot(p.x - fireStick.baseX, p.y - fireStick.baseY);
+      if (dFire <= fireStick.outerR + 28) {
+        fireStick.active = true;
+        fireStick.touchId = t.identifier;
+        updateFireStickFromPoint(p.x, p.y);
+        continue;
+      }
+    }
+
+    if (p.x < W * 0.5 && joystick.touchId === null) {
+      joystick.active = true;
+      joystick.touchId = t.identifier;
+      updateJoystickFromPoint(p.x, p.y);
+    }
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  if (lobbySystem.screen !== 'match' || settingsState.open || !isMobileControlsEnabled()) return;
+  for (let t of e.changedTouches) {
+    const p = getCanvasPoint(t.clientX, t.clientY);
+    if (t.identifier === joystick.touchId) {
+      updateJoystickFromPoint(p.x, p.y);
+    } else if (t.identifier === fireStick.touchId) {
+      updateFireStickFromPoint(p.x, p.y);
+    }
+  }
+}, { passive: false });
+
+function endTouch(e) {
+  for (let t of e.changedTouches) {
+    if (t.identifier === joystick.touchId) {
+      joystick.active = false;
+      joystick.touchId = null;
+      joystick.valueX = 0;
+      joystick.knobX = joystick.baseX;
+      joystick.knobY = joystick.baseY;
+    }
+    if (t.identifier === fireStick.touchId) {
+      fireStick.active = false;
+      fireStick.touchId = null;
+      fireStick.knobX = fireStick.baseX;
+      fireStick.knobY = fireStick.baseY;
+      fireStick.magnitude = 0;
+    }
+    if (t.identifier === jumpBtn.touchId) {
+      jumpBtn.pressed = false;
+      jumpBtn.touchId = null;
+    }
+  }
+}
+canvas.addEventListener('touchend', endTouch);
+canvas.addEventListener('touchcancel', endTouch);
+
+let mouseMode = null;
+canvas.addEventListener('mousedown', (e) => {
+  ensureAudioContext();
+  const p = getCanvasPoint(e.clientX, e.clientY);
+
+  if (lobbySystem.screen !== 'match' || settingsState.open) {
+    handleLobbyPointerDown(p);
+    return;
+  }
+
+  if (isInsideRect(p.x, p.y, exitMatchBtnRect)) {
+    playUiClickSound();
+    exitMatchToLobby();
+    return;
+  }
+
+  if (isInsideRect(p.x, p.y, matchSettingsBtnRect)) {
+    playUiClickSound();
+    settingsState.returnScreen = 'match';
+    settingsState.open = true;
+    return;
+  }
+
+  if (roundSystem.phase === 'match_end') {
+    if (isInsideRect(p.x, p.y, restartMatchBtnRect)) {
+      playUiClickSound();
+      resetMatch();
+    } else if (isInsideRect(p.x, p.y, lobbyMatchBtnRect)) {
+      playUiClickSound();
+      exitMatchToLobby();
+    }
+    return;
+  }
+
+  if (p.x >= m1014HudRect.x && p.x <= m1014HudRect.x + m1014HudRect.w &&
+      p.y >= m1014HudRect.y && p.y <= m1014HudRect.y + m1014HudRect.h) {
+    playUiClickSound();
+    startM1014Draw();
+    return;
+  }
+
+  if (p.x >= rightSubSlotRect.x && p.x <= rightSubSlotRect.x + rightSubSlotRect.w &&
+      p.y >= rightSubSlotRect.y && p.y <= rightSubSlotRect.y + rightSubSlotRect.h) {
+    playUiClickSound();
+    swapFromRightSubSlot();
+    return;
+  }
+
+  if (!isMobileControlsEnabled()) {
+    if (player.m1014Equipped && roundSystem.phase === 'combat') {
+      mouseMode = 'kbm_fire';
+      fireStick.active = true;
+      const playerScreenX = player.x - camera.x;
+      const playerShoulderY = player.y - 108;
+      const dx = p.x - playerScreenX;
+      const dy = p.y - playerShoulderY;
+      const dist = Math.hypot(dx, dy);
+      fireStick.magnitude = Math.min(1, dist / m1014Combat.maxAimRange);
+      if (dist > 4) {
+        fireStick.dirX = dx / dist;
+        fireStick.dirY = dy / dist;
+        player.facing = fireStick.dirX >= 0 ? 1 : -1;
+        m1014Combat.aimAngle = Math.max(-0.92, Math.min(0.62, Math.atan2(fireStick.dirY, Math.abs(fireStick.dirX))));
+      }
+    }
+    return;
+  }
+
+  if (Math.hypot(p.x - jumpBtn.x, p.y - jumpBtn.y) <= jumpBtn.r + 14) {
+    mouseMode = 'jump';
+    jumpBtn.pressed = true;
+    triggerJump();
+  } else if (player.m1014Equipped && Math.hypot(p.x - fireStick.baseX, p.y - fireStick.baseY) <= fireStick.outerR + 24) {
+    mouseMode = 'fire';
+    fireStick.active = true;
+    updateFireStickFromPoint(p.x, p.y);
+  } else if (Math.hypot(p.x - joystick.baseX, p.y - joystick.baseY) <= joystick.outerR + 30) {
+    mouseMode = 'joy';
+    joystick.active = true;
+    updateJoystickFromPoint(p.x, p.y);
+  }
+});
+window.addEventListener('mousemove', (e) => {
+  if (lobbySystem.screen !== 'match' || settingsState.open) return;
+  const p = getCanvasPoint(e.clientX, e.clientY);
+  if (mouseMode === 'kbm_fire') {
+    const playerScreenX = player.x - camera.x;
+    const playerShoulderY = player.y - 108;
+    const dx = p.x - playerScreenX;
+    const dy = p.y - playerShoulderY;
+    const dist = Math.hypot(dx, dy);
+    fireStick.magnitude = Math.min(1, dist / m1014Combat.maxAimRange);
+    if (dist > 4) {
+      fireStick.dirX = dx / dist;
+      fireStick.dirY = dy / dist;
+      player.facing = fireStick.dirX >= 0 ? 1 : -1;
+      m1014Combat.aimAngle = Math.max(-0.92, Math.min(0.62, Math.atan2(fireStick.dirY, Math.abs(fireStick.dirX))));
+    }
+  } else if (mouseMode === 'joy') {
+    updateJoystickFromPoint(p.x, p.y);
+  } else if (mouseMode === 'fire') {
+    updateFireStickFromPoint(p.x, p.y);
+  }
+});
+window.addEventListener('mouseup', () => {
+  if (mouseMode === 'kbm_fire') {
+    fireStick.active = false;
+    fireStick.magnitude = 0;
+  }
+  if (mouseMode === 'joy') {
+    joystick.active = false;
+    joystick.valueX = 0;
+    joystick.knobX = joystick.baseX;
+    joystick.knobY = joystick.baseY;
+  }
+  if (mouseMode === 'fire') {
+    fireStick.active = false;
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+    fireStick.magnitude = 0;
+  }
+  if (mouseMode === 'jump') jumpBtn.pressed = false;
+  mouseMode = null;
+});
+
+window.addEventListener('keydown', (e) => {
+  if (lobbySystem.screen !== 'match') {
+    if (e.code === 'Escape' && settingsState.open) {
+      settingsState.open = false;
+    } else if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      if (!settingsState.open && lobbySystem.screen === 'lobby') enterMatchFromLobby();
+    }
+    return;
+  }
+  if (e.code === 'Escape') {
+    settingsState.open = !settingsState.open;
+    return;
+  }
+  if (settingsState.open) return;
+
+  if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+  if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+  if (e.code === 'Digit1') startM1014Draw();
+  if (e.code === 'Digit2') swapFromRightSubSlot();
+  if (e.code === 'KeyR' && player.m1014Equipped && !m1014Combat.reloading && m1014Combat.ammo < m1014Combat.magSize) {
+    m1014Combat.reloading = true;
+    m1014Combat.reloadTimer = 0;
+    playSoundEffect('reload', 0.9);
+  }
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+    if (!keys.up) triggerJump();
+    keys.up = true;
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+  if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') keys.up = false;
+});
+
+// ==================== ATUALIZAÇÃO DE FÍSICA, COMBATE, ROUNDS E IA ====================
+function constrainActorToPrepBox(actor, side) {
+  if (roundSystem.phase !== 'prep') return;
+
+  const halfW = (side === 'left' ? roundSystem.leftBarrierWidth : roundSystem.rightBarrierWidth) * 0.5;
+  const centerX = side === 'left' ? roundSystem.leftSpawnX : roundSystem.rightSpawnX;
+  const minX = centerX - halfW + 18;
+  const maxX = centerX + halfW - 18;
+
+  if (actor.x < minX) {
+    actor.x = minX;
+    if (actor.vx < 0) actor.vx = 0;
+  } else if (actor.x > maxX) {
+    actor.x = maxX;
+    if (actor.vx > 0) actor.vx = 0;
+  }
+}
+
+function evaluateShotgunShot(shooter, target, aimWorldAng, spreadRad, isPlayerShot) {
+  const originX = shooter.x + shooter.facing * 24;
+  const originY = shooter.y - 108;
+  const maxRange = 540;
+  const pellets = 8;
+
+  spawnPelletVolley(originX, originY, aimWorldAng, spreadRad, pellets, maxRange, isPlayerShot);
+
+  if (!target.alive || roundSystem.phase !== 'combat') return;
+
+  const dx = target.x - originX;
+  const dist = Math.abs(dx);
+  if (dist > maxRange) return;
+
+  const dirToTarget = dx >= 0 ? 1 : -1;
+  if (Math.cos(aimWorldAng) * dirToTarget <= 0.12) return;
+
+  const rayYAtTarget = originY + Math.tan(aimWorldAng) * dx;
+  const headCenterY = target.y - 134;
+  const bodyTopY = target.y - 122;
+  const bodyBottomY = target.y - 12;
+
+  const distFalloff = Math.max(0.22, 1 - (dist / maxRange) * 0.78);
+  const spreadPenalty = Math.max(0.45, 1 - spreadRad * 2.1);
+
+  const headRadius = 22 + spreadRad * 34;
+  const isHeadshot = Math.abs(rayYAtTarget - headCenterY) <= headRadius;
+  const isBodyHit = rayYAtTarget >= bodyTopY - 12 && rayYAtTarget <= bodyBottomY + 10;
+
+  if (isHeadshot) {
+    const rawDamage = (46 + Math.random() * 14) * distFalloff * (0.85 + spreadPenalty * 0.25);
+    const dmg = Math.max(18, Math.round(rawDamage));
+    target.hp = Math.max(0, target.hp - dmg);
+    if (isPlayerShot) {
+      const pelletNums = splitTotalDamageIntoPellets(dmg, 3 + Math.floor(Math.random() * 2));
+      for (let val of pelletNums) {
+        spawnPlayerDamagePopup(val, true, target.x, headCenterY - 8);
+      }
+    }
+  } else if (isBodyHit) {
+    const rawDamage = (19 + Math.random() * 8) * distFalloff * spreadPenalty;
+    const dmg = Math.max(6, Math.round(rawDamage));
+    target.hp = Math.max(0, target.hp - dmg);
+    if (isPlayerShot) {
+      const pelletNums = splitTotalDamageIntoPellets(dmg, 3 + Math.floor(Math.random() * 3));
+      for (let val of pelletNums) {
+        spawnPlayerDamagePopup(val, false, target.x, rayYAtTarget);
+      }
+    }
+  }
+
+  if (target.hp <= 0 && target.alive) {
+    target.alive = false;
+    roundSystem.endReason = 'ko';
+    roundSystem.phase = 'round_end';
+    roundSystem.roundEndTimer = 0;
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+
+    if (!roundSystem.roundPointAwarded) {
+      roundSystem.roundPointAwarded = true;
+      if (isPlayerShot) {
+        roundSystem.playerRoundScore += 1;
+        playSoundEffect('kill', 0.95);
+        awardCoins(25, 'ABATE');
+      } else {
+        roundSystem.enemyRoundScore += 1;
+      }
+    }
+  }
+}
+
+function updatePlayerM1014Combat(dt) {
+  if (m1014Combat.muzzleFlashTimer > 0) {
+    m1014Combat.muzzleFlashTimer = Math.max(0, m1014Combat.muzzleFlashTimer - dt);
+  }
+  if (m1014Combat.fireCooldown > 0) {
+    m1014Combat.fireCooldown = Math.max(0, m1014Combat.fireCooldown - dt);
+  }
+
+  const isFiringNow = player.m1014Equipped && player.m1014DrawProgress >= 1 && fireStick.active && !m1014Combat.reloading && roundSystem.phase === 'combat';
+
+  if (!isFiringNow) {
+    m1014Combat.spread = Math.max(m1014Combat.minSpread, m1014Combat.spread - m1014Combat.spreadRecoveryRate * dt);
+  }
+
+  if (m1014Combat.reloading) {
+    m1014Combat.reloadTimer += dt;
+    if (m1014Combat.reloadTimer >= m1014Combat.reloadDuration) {
+      m1014Combat.ammo = m1014Combat.magSize;
+      m1014Combat.reloading = false;
+      m1014Combat.reloadTimer = 0;
+      m1014Combat.spread = m1014Combat.minSpread;
+    }
+    return;
+  }
+
+  if (!player.m1014Equipped || player.m1014DrawProgress < 1) return;
+
+  const shoulderScreenX = (player.x - camera.x) + player.facing * 22;
+  const shoulderScreenY = player.y - 108;
+
+  if (fireStick.active) {
+    const reach = Math.max(60, fireStick.magnitude * m1014Combat.maxAimRange);
+    let rawAimX = shoulderScreenX + fireStick.dirX * reach;
+    let rawAimY = shoulderScreenY + fireStick.dirY * reach;
+
+    let snapped = null;
+    if (enemy.alive && roundSystem.phase === 'combat') {
+      const enemyScreenX = enemy.x - camera.x;
+      const enemyBodyY = enemy.y - 74;
+      const enemyHeadY = enemy.y - 134;
+
+      const distToHead = Math.hypot(rawAimX - enemyScreenX, rawAimY - enemyHeadY);
+      const distToBody = Math.hypot(rawAimX - enemyScreenX, rawAimY - enemyBodyY);
+
+      if (distToHead <= 32) {
+        rawAimX = enemyScreenX;
+        rawAimY = enemyHeadY;
+        snapped = 'head';
+      } else if (distToBody <= 54) {
+        rawAimX = enemyScreenX;
+        rawAimY = enemyBodyY;
+        snapped = 'body';
+      }
+    }
+
+    m1014Combat.snappedTarget = snapped;
+    m1014Combat.aimX = rawAimX;
+    m1014Combat.aimY = rawAimY;
+
+    const aimDx = rawAimX - shoulderScreenX;
+    const aimDy = rawAimY - shoulderScreenY;
+    if (Math.hypot(aimDx, aimDy) > 4) {
+      player.facing = aimDx >= 0 ? 1 : -1;
+      m1014Combat.aimAngle = Math.max(-0.92, Math.min(0.62, Math.atan2(aimDy, Math.abs(aimDx))));
+    }
+  } else {
+    m1014Combat.snappedTarget = null;
+    m1014Combat.aimX = shoulderScreenX + player.facing * 150;
+    m1014Combat.aimY = shoulderScreenY;
+  }
+
+  if (isFiringNow && m1014Combat.fireCooldown <= 0 && m1014Combat.ammo > 0) {
+    m1014Combat.ammo -= 1;
+    m1014Combat.fireCooldown = m1014Combat.fireInterval;
+    m1014Combat.muzzleFlashTimer = 0.08;
+    playSoundEffect('shot', 0.9);
+
+    const worldAimX = m1014Combat.aimX + camera.x;
+    const worldAimY = m1014Combat.aimY;
+    const originX = player.x + player.facing * 24;
+    const originY = player.y - 108;
+    const baseWorldAngle = Math.atan2(worldAimY - originY, worldAimX - originX);
+
+    const effectiveSpread = m1014Combat.spread;
+    const jitter = (Math.random() * 2 - 1) * effectiveSpread;
+    const finalWorldAngle = baseWorldAngle + jitter;
+
+    m1014Combat.lastShotAngle = finalWorldAngle;
+    evaluateShotgunShot(player, enemy, finalWorldAngle, effectiveSpread, true);
+
+    m1014Combat.spread = Math.min(m1014Combat.maxSpread, m1014Combat.spread + m1014Combat.spreadPerShot);
+
+    if (m1014Combat.ammo <= 0) {
+      m1014Combat.reloading = true;
+      m1014Combat.reloadTimer = 0;
+      playSoundEffect('reload', 0.9);
+    }
+  }
+}
+
+function updateEnemyAI(dt) {
+  if (!enemy.alive) return;
+
+  if (enemyCombat.muzzleFlashTimer > 0) {
+    enemyCombat.muzzleFlashTimer = Math.max(0, enemyCombat.muzzleFlashTimer - dt);
+  }
+  if (enemyCombat.fireCooldown > 0) {
+    enemyCombat.fireCooldown = Math.max(0, enemyCombat.fireCooldown - dt);
+  }
+
+  if (enemyCombat.reloading) {
+    enemyCombat.reloadTimer += dt;
+    enemyCombat.spread = Math.max(enemyCombat.minSpread, enemyCombat.spread - enemyCombat.spreadRecoveryRate * dt);
+    if (enemyCombat.reloadTimer >= enemyCombat.reloadDuration) {
+      enemyCombat.ammo = enemyCombat.magSize;
+      enemyCombat.reloading = false;
+      enemyCombat.reloadTimer = 0;
+    }
+  }
+
+  const dxToPlayer = player.x - enemy.x;
+  const absDist = Math.abs(dxToPlayer);
+  enemy.facing = dxToPlayer >= 0 ? 1 : -1;
+
+  if (roundSystem.phase !== 'combat' || !player.alive) {
+    enemy.vx *= 0.78;
+    if (Math.abs(enemy.vx) < 0.08) enemy.vx = 0;
+    enemy.x += enemy.vx;
+    constrainActorToPrepBox(enemy, 'right');
+
+    enemy.vy += WORLD.gravity;
+    enemy.y += enemy.vy;
+    if (enemy.y >= WORLD.groundY) {
+      enemy.y = WORLD.groundY;
+      enemy.vy = 0;
+      enemy.onGround = true;
+    }
+    enemy.idlePhase += dt * 3.1;
+    return;
+  }
+
+  enemy.aiDecisionTimer -= dt;
+  if (enemy.aiDecisionTimer <= 0) {
+    enemy.aiDecisionTimer = 0.45 + Math.random() * 0.55;
+    if (absDist > 330) {
+      enemy.aiMoveDir = enemy.facing;
+    } else if (absDist < 170) {
+      enemy.aiMoveDir = -enemy.facing;
+    } else {
+      enemy.aiMoveDir = Math.random() < 0.5 ? 1 : -1;
+    }
+
+    if (enemy.onGround && Math.random() < 0.24) {
+      enemy.vy = enemy.jumpForce;
+      enemy.onGround = false;
+      playSoundEffect('in_jump', 0.65);
+    }
+  }
+
+  enemy.aiSurgeRollTimer -= dt;
+  if (enemy.aiSurgeRollTimer <= 0 && !enemy.aiSurgeActive) {
+    enemy.aiSurgeRollTimer = 1.6 + Math.random() * 1.4;
+    if (Math.random() < 0.35 && absDist < 470 && !enemyCombat.reloading) {
+      enemy.aiSurgeActive = true;
+      enemy.aiSurgeTimer = 0.48 + Math.random() * 0.24;
+      enemy.aiBurstMode = true;
+      enemy.aiBurstTimer = enemy.aiSurgeTimer;
+      enemy.aiAimHead = Math.random() < 0.42;
+      if (enemy.onGround && Math.random() < 0.55) {
+        enemy.vy = enemy.jumpForce;
+        enemy.onGround = false;
+        playSoundEffect('in_jump', 0.65);
+      }
+    }
+  }
+
+  if (enemy.aiSurgeActive) {
+    enemy.aiSurgeTimer -= dt;
+    if (enemy.aiSurgeTimer <= 0) {
+      enemy.aiSurgeActive = false;
+      enemy.aiBurstMode = false;
+    }
+  }
+
+  const moveSpeed = enemy.aiSurgeActive ? enemy.maxRunSpeed * 1.05 : enemy.maxRunSpeed * 0.85;
+  enemy.vx = enemy.aiMoveDir * moveSpeed;
+  enemy.x += enemy.vx;
+
+  const wasInAir = !enemy.onGround;
+  enemy.vy += WORLD.gravity;
+  enemy.y += enemy.vy;
+  if (enemy.y >= WORLD.groundY) {
+    enemy.y = WORLD.groundY;
+    enemy.vy = 0;
+    if (wasInAir) {
+      enemy.landSquash = 1;
+      playSoundEffect('out_jump', 0.65);
+    }
+    enemy.onGround = true;
+  }
+
+  if (enemy.onGround && Math.abs(enemy.vx) > 0.35) {
+    enemy.runPhase += dt * 13;
+  } else {
+    enemy.idlePhase += dt * 3.1;
+  }
+  enemy.landSquash = Math.max(0, enemy.landSquash - dt * 5.5);
+
+  if (!enemy.aiSurgeActive) {
+    enemy.aiBurstTimer -= dt;
+    if (enemy.aiBurstTimer <= 0) {
+      enemy.aiBurstMode = !enemy.aiBurstMode;
+      enemy.aiBurstTimer = enemy.aiBurstMode ? (0.45 + Math.random() * 0.55) : (0.75 + Math.random() * 0.85);
+      enemy.aiAimHead = Math.random() < 0.22;
+    }
+  }
+
+  if (!enemyCombat.reloading && enemy.aiBurstMode && absDist < 480 && enemyCombat.fireCooldown <= 0 && enemyCombat.ammo > 0) {
+    enemyCombat.ammo -= 1;
+    enemyCombat.fireCooldown = enemy.aiSurgeActive ? 0.20 : enemyCombat.fireInterval;
+    enemyCombat.muzzleFlashTimer = 0.08;
+    playSoundEffect('shot', 0.72);
+
+    const originX = enemy.x + enemy.facing * 24;
+    const originY = enemy.y - 108;
+    const targetY = enemy.aiAimHead ? (player.y - 134) : (player.y - 80);
+    const baseAngle = Math.atan2(targetY - originY, player.x - originX);
+
+    enemyCombat.aimAngle = Math.max(-0.9, Math.min(0.6, Math.atan2(targetY - originY, Math.abs(player.x - originX))));
+    const jitter = (Math.random() * 2 - 1) * (enemyCombat.spread + 0.05);
+    const finalAngle = baseAngle + jitter;
+
+    evaluateShotgunShot(enemy, player, finalAngle, enemyCombat.spread, false);
+    enemyCombat.spread = Math.min(enemyCombat.maxSpread, enemyCombat.spread + enemyCombat.spreadPerShot);
+
+    if (enemyCombat.ammo <= 0) {
+      enemyCombat.reloading = true;
+      enemyCombat.reloadTimer = 0;
+      playSoundEffect('reload', 0.72);
+    }
+  } else {
+    enemyCombat.spread = Math.max(enemyCombat.minSpread, enemyCombat.spread - enemyCombat.spreadRecoveryRate * dt);
+  }
+}
+
+function updateRoundSystem(dt) {
+  if (roundSystem.phase === 'prep') {
+    roundSystem.prepTimer -= dt;
+    if (roundSystem.prepTimer <= 0) {
+      roundSystem.prepTimer = 0;
+      roundSystem.phase = 'combat';
+    }
+  } else if (roundSystem.phase === 'combat') {
+    roundSystem.roundTimeLeft -= dt;
+    if (roundSystem.roundTimeLeft <= 0) {
+      roundSystem.roundTimeLeft = 0;
+      player.hp = 0;
+      player.alive = false;
+      enemy.hp = 0;
+      enemy.alive = false;
+      roundSystem.endReason = 'timeout';
+      roundSystem.phase = 'round_end';
+      roundSystem.roundEndTimer = 0;
+      enemy.aiBurstMode = false;
+      enemy.aiSurgeActive = false;
+    }
+  } else if (roundSystem.phase === 'round_end') {
+    roundSystem.roundEndTimer += dt;
+    if (roundSystem.roundEndTimer >= roundSystem.roundEndDuration) {
+      if (!checkMatchWinner()) {
+        startRound(roundSystem.roundNumber + 1);
+      }
+    }
+  }
+}
+
+function updateLobbyAnimation(dt) {
+  lobbySystem.lobbyIdlePhase += dt * 2.6;
+
+  if (lobbySystem.statusTimer > 0) {
+    lobbySystem.statusTimer = Math.max(0, lobbySystem.statusTimer - dt);
+  }
+
+  if (!lobbySystem.armGestureActive) {
+    lobbySystem.armGestureTimer -= dt;
+    if (lobbySystem.armGestureTimer <= 0) {
+      lobbySystem.armGestureActive = true;
+      lobbySystem.armGestureProgress = 0;
+    }
+  } else {
+    lobbySystem.armGestureProgress += dt * 1.15;
+    if (lobbySystem.armGestureProgress >= 1) {
+      lobbySystem.armGestureActive = false;
+      lobbySystem.armGestureProgress = 0;
+      lobbySystem.armGestureTimer = 3.2 + Math.random() * 2.4;
+    }
+  }
+}
+
+function update(dt) {
+  WORLD.time += dt;
+
+  if (lobbySystem.screen !== 'match') {
+    updateLobbyAnimation(dt);
+    return;
+  }
+
+  if (settingsState.open) {
+    return;
+  }
+
+  updateRoundSystem(dt);
+
+  if (roundSystem.phase === 'match_end') {
+    updateDamagePopups(dt);
+    updatePelletTracers(dt);
+    return;
+  }
+
+  let moveInput = joystick.valueX;
+  if (keys.left) moveInput -= 1;
+  if (keys.right) moveInput += 1;
+  moveInput = Math.max(-1, Math.min(1, moveInput));
+
+  if (player.alive) {
+    if (moveInput !== 0) {
+      player.vx = moveInput * player.maxRunSpeed;
+      if (!(player.m1014Equipped && fireStick.active && roundSystem.phase === 'combat')) {
+        player.facing = moveInput > 0 ? 1 : -1;
+      }
+    } else {
+      player.vx *= 0.78;
+      if (Math.abs(player.vx) < 0.08) player.vx = 0;
+    }
+
+    player.x += player.vx;
+    constrainActorToPrepBox(player, 'left');
+
+    const wasInAir = !player.onGround;
+    player.vy += WORLD.gravity;
+    player.y += player.vy;
+
+    if (player.y >= WORLD.groundY) {
+      player.y = WORLD.groundY;
+      player.vy = 0;
+      if (wasInAir) {
+        player.landSquash = 1;
+        playSoundEffect('out_jump', 0.85);
+      }
+      player.onGround = true;
+    }
+
+    if (player.onGround && Math.abs(player.vx) > 0.35) {
+      player.runPhase += dt * (8 + Math.abs(player.vx) * 1.1);
+    } else {
+      player.idlePhase += dt * 3.2;
+    }
+  } else {
+    player.vx = 0;
+  }
+
+  player.landSquash = Math.max(0, player.landSquash - dt * 5.5);
+
+  if (player.m1014Equipped && player.m1014DrawProgress < 1) {
+    player.m1014DrawProgress = Math.min(1, player.m1014DrawProgress + dt * 2.9);
+  }
+
+  updatePlayerM1014Combat(dt);
+  updateEnemyAI(dt);
+  updateDamagePopups(dt);
+  updatePelletTracers(dt);
+
+  const targetCamX = player.x - W * 0.22;
+  camera.x += (targetCamX - camera.x) * 0.14;
+}
+
+// ==================== LOOP PRINCIPAL ====================
+let lastTime = performance.now();
+
+function loop(now) {
+  try {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
+    updateUIPositions();
+    update(dt);
+
+    ctx.clearRect(0, 0, W, H);
+
+    if (lobbySystem.screen !== 'match') {
+      drawLobbyScreen();
+      if (lobbySystem.screen === 'store' || lobbySystem.screen === 'vault') {
+        drawStoreOrVaultOverlay(lobbySystem.screen);
+      }
+      if (settingsState.open) {
+        drawSettingsOverlay();
+      }
+    } else {
+      drawWorld();
+      drawRoundPrepBox();
+      drawEnemy2D();
+      drawAdam2D();
+      drawPelletTracers();
+      drawDamagePopups();
+      drawHUD();
+      drawControls();
+      drawFireStick();
+      drawAimReticle();
+      drawMatchEndOverlay();
+      if (settingsState.open) {
+        drawSettingsOverlay();
+      }
+    }
+  } catch (err) {
+    console.error('Erro no loop do jogo:', err);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
