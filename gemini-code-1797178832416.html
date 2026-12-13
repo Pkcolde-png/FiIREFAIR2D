@@ -1,0 +1,4362 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Jogo 2D - Base v0.1</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0d1117;
+      overflow: hidden;
+      font-family: Arial, Helvetica, sans-serif;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+let W = 1280;
+let H = 600;
+
+function resize() {
+  const ratio = window.innerWidth / window.innerHeight;
+  H = 600;
+  W = Math.max(960, Math.round(H * ratio));
+  canvas.width = W;
+  canvas.height = H;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ==================== TELA CHEIA SEGURA ====================
+function requestGameFullscreen() {
+  try {
+    const docEl = document.documentElement;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      if (docEl.requestFullscreen) {
+        const p = docEl.requestFullscreen();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } else if (docEl.webkitRequestFullscreen) {
+        docEl.webkitRequestFullscreen();
+      }
+    }
+  } catch (_) {
+    // Navegador pode bloquear tela cheia fora de gesto ou em iframe; ignora com segurança
+  }
+}
+
+window.addEventListener('pointerdown', () => {
+  requestGameFullscreen();
+}, { once: true, passive: true });
+
+// ==================== MOEDAS E CONFIGURAÇÕES DE CONTROLES ====================
+const STORAGE_KEYS = {
+  coins: 'jogo2d_coins_v1',
+  controlMode: 'jogo2d_control_mode_v1'
+};
+
+function loadSavedCoins() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.coins);
+    const val = raw !== null ? parseInt(raw, 10) : 150;
+    return Number.isFinite(val) && val >= 0 ? val : 150;
+  } catch (_) {
+    return 150;
+  }
+}
+
+function saveCoins(val) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.coins, String(Math.max(0, Math.floor(val))));
+  } catch (_) {}
+}
+
+function loadSavedControlMode() {
+  try {
+    const mode = localStorage.getItem(STORAGE_KEYS.controlMode);
+    if (mode === 'keyboard_mouse' || mode === 'mobile') return mode;
+  } catch (_) {}
+  const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+  return isTouchDevice ? 'mobile' : 'keyboard_mouse';
+}
+
+function saveControlMode(mode) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.controlMode, mode);
+  } catch (_) {}
+}
+
+const walletSystem = {
+  coins: loadSavedCoins()
+};
+
+const settingsState = {
+  open: false,
+  returnScreen: 'lobby',
+  controlMode: loadSavedControlMode() // 'mobile' | 'keyboard_mouse'
+};
+
+function isMobileControlsEnabled() {
+  return settingsState.controlMode === 'mobile';
+}
+
+function setControlMode(mode) {
+  if (mode !== 'mobile' && mode !== 'keyboard_mouse') return;
+  settingsState.controlMode = mode;
+  saveControlMode(mode);
+  if (!isMobileControlsEnabled()) {
+    joystick.active = false;
+    joystick.touchId = null;
+    joystick.valueX = 0;
+    joystick.knobX = joystick.baseX;
+    joystick.knobY = joystick.baseY;
+    jumpBtn.pressed = false;
+    jumpBtn.touchId = null;
+    fireStick.active = false;
+    fireStick.touchId = null;
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+    fireStick.magnitude = 0;
+  }
+  lobbySystem.statusMessage = mode === 'mobile' ? 'Controles: Mobile ativados' : 'Controles: Teclado e Mouse ativados';
+  lobbySystem.statusTimer = 2.0;
+}
+
+function awardCoins(amount, label = '') {
+  const add = Math.max(0, Math.floor(amount));
+  if (add <= 0) return;
+  walletSystem.coins += add;
+  saveCoins(walletSystem.coins);
+  lobbySystem.statusMessage = `+${add} MOEDAS${label ? ' (' + label + ')' : ''}!`;
+  lobbySystem.statusTimer = 2.4;
+}
+
+// ==================== CONFIGURAÇÕES DO MUNDO ====================
+const WORLD = {
+  groundY: 475,
+  gravity: 0.72,
+  time: 0
+};
+
+const camera = { x: 0 };
+
+// Pedras e tufos de grama gerados proceduralmente ao longo do chão reto
+const stones = [];
+const grassBlades = [];
+
+for (let i = -30; i < 250; i++) {
+  const baseX = i * 95;
+  stones.push({
+    x: baseX + (Math.sin(i * 13.7) * 0.5 + 0.5) * 70,
+    y: WORLD.groundY + 26 + (Math.cos(i * 7.3) * 0.5 + 0.5) * 75,
+    rx: 8 + (Math.abs(Math.sin(i * 3.1)) * 12),
+    ry: 5 + (Math.abs(Math.cos(i * 5.2)) * 7),
+    rot: Math.sin(i) * 0.4,
+    shade: i % 2 === 0 ? '#5b6069' : '#464a52'
+  });
+}
+
+for (let i = -100; i < 1200; i++) {
+  grassBlades.push({
+    x: i * 11,
+    h: 9 + (Math.abs(Math.sin(i * 1.9)) * 10),
+    lean: Math.sin(i * 0.7) * 4,
+    phase: i * 0.35,
+    color: i % 3 === 0 ? '#3fa637' : (i % 3 === 1 ? '#2f8a29' : '#4ec244')
+  });
+}
+
+// ==================== SKINS, PEÇAS POR CATEGORIA, LOBBY, PERFIL, LOJA E COFRE ====================
+const SKINS = {
+  padrao: {
+    id: 'padrao',
+    name: 'Padrão (Adam)',
+    tag: 'PADRÃO',
+    inStore: true,
+    priceLabel: 'GRÁTIS',
+    shirtLight: '#c4c7cc',
+    shirtMid: '#a5a9b0',
+    shirtDark: '#7d818a',
+    hoodie: true,
+    cordColor: '#6e472b',
+    chestText: 'FF',
+    pantsDark: '#29221c',
+    pantsMid: '#382f27',
+    shoeType: 'boot',
+    bootColor: '#1c1815',
+    soleColor: '#332d27'
+  },
+  urbano_nocturno: {
+    id: 'urbano_nocturno',
+    name: 'Sombra Urbana',
+    tag: 'ESPECIAL',
+    inStore: true,
+    priceLabel: '299 GEMAS',
+    shirtLight: '#1e2024',
+    shirtMid: '#15171a',
+    shirtDark: '#0e0f12',
+    hoodie: false,
+    cordColor: '#3a3f47',
+    chestText: '',
+    pantsDark: '#d8cfb8',
+    pantsMid: '#eae2ce',
+    shoeType: 'sneaker_red_stripe',
+    bootColor: '#f4f6f8',
+    soleColor: '#cfd5dd',
+    stripeColor: '#e03131'
+  },
+  areia_tatica: {
+    id: 'areia_tatica',
+    name: 'Caçador de Areia',
+    tag: 'LOJA',
+    inStore: true,
+    priceLabel: '199 GEMAS',
+    shirtLight: '#c9b28b',
+    shirtMid: '#b0976e',
+    shirtDark: '#8b7450',
+    hoodie: true,
+    cordColor: '#4a3728',
+    chestText: '05',
+    pantsDark: '#2c3029',
+    pantsMid: '#3a4036',
+    shoeType: 'boot',
+    bootColor: '#23201c',
+    soleColor: '#453f37'
+  }
+};
+
+const VAULT_CATEGORIES = [
+  { id: 'head', label: 'CABEÇA/CAPUZ' },
+  { id: 'mask', label: 'MÁSCARA' },
+  { id: 'shirt', label: 'BLUSA' },
+  { id: 'pants', label: 'CALÇA/BERMUDA' },
+  { id: 'shoes', label: 'CALÇADO/TÊNIS' }
+];
+
+const VAULT_PARTS = {
+  head: [
+    { id: 'none', name: 'Sem Extra', type: 'none' },
+    { id: 'hood_black', name: 'Capuz Preto', type: 'black_hood' },
+    { id: 'hood_padrao', name: 'Capuz Padrão', type: 'preset_hood', presetId: 'padrao' },
+    { id: 'hood_areia', name: 'Capuz Areia', type: 'preset_hood', presetId: 'areia_tatica' },
+    { id: 'white_ponytail_ribbon', name: 'Cabelo Branco + Fita Laranja', type: 'white_ponytail_ribbon' }
+  ],
+  mask: [
+    { id: 'none', name: 'Sem Máscara', type: 'none' },
+    { id: 'bandana_symbols', name: 'Bandana Preta Símbolos', type: 'bandana_symbols' },
+    { id: 'mask_nose_dot', name: 'Máscara Ponto Branco', type: 'mask_nose_dot' },
+    { id: 'mask_red_dark_eyes', name: 'Máscara Vermelha Sombria', type: 'mask_red_dark_eyes' }
+  ],
+  shirt: [
+    { id: 'shirt_padrao', name: 'Blusa Padrão', presetId: 'padrao' },
+    { id: 'shirt_urbano', name: 'Blusa Sombra Urbana', presetId: 'urbano_nocturno' },
+    { id: 'shirt_areia', name: 'Blusa Caçador', presetId: 'areia_tatica' }
+  ],
+  pants: [
+    { id: 'pants_padrao', name: 'Bermuda Padrão', presetId: 'padrao' },
+    { id: 'pants_urbano', name: 'Bermuda Bege Clara', presetId: 'urbano_nocturno' },
+    { id: 'pants_areia', name: 'Bermuda Tática', presetId: 'areia_tatica' }
+  ],
+  shoes: [
+    { id: 'shoes_padrao', name: 'Coturno Padrão', presetId: 'padrao' },
+    { id: 'shoes_urbano', name: 'Tênis Branco Risco Vermelho', presetId: 'urbano_nocturno' },
+    { id: 'shoes_areia', name: 'Coturno Areia', presetId: 'areia_tatica' }
+  ]
+};
+
+const VAULT_SKIN_IDS = ['padrao', 'urbano_nocturno', 'areia_tatica'];
+const STORE_SKIN_IDS = ['urbano_nocturno', 'areia_tatica', 'padrao'];
+
+const lobbySystem = {
+  screen: 'lobby', // 'lobby' | 'store' | 'vault' | 'match'
+  playerNick: 'PKCOLDE_YT',
+  lobbyIdlePhase: 0,
+  armGestureTimer: 2.2,
+  armGestureActive: false,
+  armGestureProgress: 0,
+  statusMessage: '',
+  statusTimer: 0
+};
+
+const vaultState = {
+  activeCategory: 'head'
+};
+
+let lobbyButtons = {
+  play: { x: 0, y: 0, w: 0, h: 0 },
+  store: { x: 0, y: 0, w: 0, h: 0 },
+  vault: { x: 0, y: 0, w: 0, h: 0 },
+  settings: { x: 0, y: 0, w: 0, h: 0 },
+  back: { x: 0, y: 0, w: 0, h: 0 },
+  defaultBtn: { x: 0, y: 0, w: 0, h: 0 },
+  modeMobileBtn: { x: 0, y: 0, w: 0, h: 0 },
+  modeKbMouseBtn: { x: 0, y: 0, w: 0, h: 0 },
+  tabs: [],
+  cards: []
+};
+
+function findPart(category, partId) {
+  const list = VAULT_PARTS[category] || [];
+  return list.find((p) => p.id === partId) || list[0];
+}
+
+function applyPresetToLoadout(skinId) {
+  const base = SKINS[skinId] || SKINS.padrao;
+  player.equippedSkinId = base.id;
+  player.loadout = {
+    head: base.hoodie ? (skinId === 'areia_tatica' ? 'hood_areia' : 'hood_padrao') : 'none',
+    mask: 'none',
+    shirt: skinId === 'urbano_nocturno' ? 'shirt_urbano' : (skinId === 'areia_tatica' ? 'shirt_areia' : 'shirt_padrao'),
+    pants: skinId === 'urbano_nocturno' ? 'pants_urbano' : (skinId === 'areia_tatica' ? 'pants_areia' : 'pants_padrao'),
+    shoes: skinId === 'urbano_nocturno' ? 'shoes_urbano' : (skinId === 'areia_tatica' ? 'shoes_areia' : 'shoes_padrao')
+  };
+}
+
+function resetLoadoutToDefault() {
+  applyPresetToLoadout('padrao');
+  lobbySystem.statusMessage = 'Visual Padrão reequipado!';
+  lobbySystem.statusTimer = 2.0;
+}
+
+function getComposedAppearance() {
+  const loadout = player.loadout || {
+    head: 'hood_padrao',
+    mask: 'none',
+    shirt: 'shirt_padrao',
+    pants: 'pants_padrao',
+    shoes: 'shoes_padrao'
+  };
+
+  const headPart = findPart('head', loadout.head);
+  const maskPart = findPart('mask', loadout.mask);
+  const shirtPart = findPart('shirt', loadout.shirt);
+  const pantsPart = findPart('pants', loadout.pants);
+  const shoesPart = findPart('shoes', loadout.shoes);
+
+  const shirtSrc = SKINS[(shirtPart && shirtPart.presetId) || player.equippedSkinId] || SKINS.padrao;
+  const pantsSrc = SKINS[(pantsPart && pantsPart.presetId) || player.equippedSkinId] || SKINS.padrao;
+  const shoesSrc = SKINS[(shoesPart && shoesPart.presetId) || player.equippedSkinId] || SKINS.padrao;
+  const hoodSrc = headPart && headPart.presetId ? (SKINS[headPart.presetId] || SKINS.padrao) : null;
+
+  const hasPresetHood = Boolean(headPart && headPart.type === 'preset_hood');
+  const hasBlackHood = Boolean(headPart && headPart.type === 'black_hood');
+  const hasWhitePonytailRibbon = Boolean(headPart && headPart.type === 'white_ponytail_ribbon');
+
+  return {
+    id: player.equippedSkinId || 'custom',
+    name: hasBlackHood
+      ? 'Combinação c/ Capuz Preto'
+      : (hasWhitePonytailRibbon
+          ? 'Combinação c/ Cabelo Branco e Fita'
+          : (maskPart && maskPart.id !== 'none'
+              ? `Combinação (${maskPart.name})`
+              : (SKINS[player.equippedSkinId] ? SKINS[player.equippedSkinId].name : 'Combinação'))),
+    shirtLight: shirtSrc.shirtLight,
+    shirtMid: shirtSrc.shirtMid,
+    shirtDark: shirtSrc.shirtDark,
+    hoodie: hasPresetHood,
+    hoodColor: hoodSrc ? hoodSrc.shirtMid : shirtSrc.shirtMid,
+    cordColor: hoodSrc ? hoodSrc.cordColor : shirtSrc.cordColor,
+    chestText: shirtSrc.chestText,
+    pantsDark: pantsSrc.pantsDark,
+    pantsMid: pantsSrc.pantsMid,
+    shoeType: shoesSrc.shoeType,
+    bootColor: shoesSrc.bootColor,
+    soleColor: shoesSrc.soleColor,
+    stripeColor: shoesSrc.stripeColor,
+    blackHood: hasBlackHood,
+    whitePonytailRibbon: hasWhitePonytailRibbon,
+    maskType: maskPart ? maskPart.type : 'none'
+  };
+}
+
+function getEquippedSkin() {
+  return getComposedAppearance();
+}
+
+// ==================== PERSONAGEM (ADAM 2D LATERAL) ====================
+const player = {
+  x: 320,
+  y: WORLD.groundY,
+  vy: 0,
+  vx: 0,
+  maxRunSpeed: 7.4,
+  jumpForce: -14.8,
+  facing: 1, // 1 = direita, -1 = esquerda
+  onGround: true,
+  runPhase: 0,
+  idlePhase: 0,
+  landSquash: 0,
+  baseMaxHp: 100,
+  maxHp: 200,
+  hp: 200,
+  alive: true,
+  equippedSkinId: 'padrao',
+  loadout: {
+    head: 'hood_padrao',
+    mask: 'none',
+    shirt: 'shirt_padrao',
+    pants: 'pants_padrao',
+    shoes: 'shoes_padrao'
+  },
+  // Slots de armas (0 = principal, 1 = inferior esquerdo, 2 = inferior direito)
+  weaponSlots: [
+    { name: 'PUNHO', ammo: '', equipped: true },
+    { name: 'M1014', ammo: '∞', equipped: false },
+    { name: 'VAZIO', ammo: '', equipped: false }
+  ],
+  activeSlot: 0,
+  m1014Equipped: false,
+  m1014DrawProgress: 0
+};
+
+let m1014HudRect = { x: 0, y: 0, w: 0, h: 0 };
+let rightSubSlotRect = { x: 0, y: 0, w: 0, h: 0 };
+let restartMatchBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+let exitMatchBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+let matchSettingsBtnRect = { x: 0, y: 0, w: 0, h: 0 };
+
+// ==================== ESTADO DA M1014 (MUNIÇÃO, RECARGA, DISPERSÃO E MIRA) ====================
+const m1014Combat = {
+  magSize: 7,
+  ammo: 7,
+  reloading: false,
+  reloadTimer: 0,
+  reloadDuration: 1.55, // segundos para recarregar o pente de 7 cartuchos
+  fireCooldown: 0,
+  fireInterval: 0.24, // intervalo equilibrado entre tiros segurando a M1014
+  spread: 0.015, // dispersão atual em radianos
+  minSpread: 0.015, // leve variação natural em tiro isolado/calmo
+  maxSpread: 0.22, // espalhamento máximo em fogo contínuo
+  spreadPerShot: 0.036,
+  spreadRecoveryRate: 0.14,
+  aimAngle: 0, // ângulo relativo ao facing (0 = reto, negativo = para cima, positivo = para baixo)
+  maxAimRange: 340, // alcance máximo da mira ao redor do personagem
+  aimX: 0, // posição de tela da mira
+  aimY: 0,
+  snappedTarget: null, // 'body' | 'head' | null
+  muzzleFlashTimer: 0,
+  lastShotAngle: 0
+};
+
+const fireStick = {
+  active: false,
+  touchId: null,
+  baseX: W - 225,
+  baseY: H - 125,
+  outerR: 62,
+  knobR: 25,
+  knobX: W - 225,
+  knobY: H - 125,
+  dirX: 1,
+  dirY: 0,
+  magnitude: 0
+};
+
+// ==================== INIMIGO ÚNICO E IA ====================
+const enemy = {
+  x: 780,
+  y: WORLD.groundY,
+  vy: 0,
+  vx: 0,
+  maxRunSpeed: 6.4,
+  jumpForce: -14.8,
+  facing: -1,
+  onGround: true,
+  runPhase: 0,
+  idlePhase: 0,
+  landSquash: 0,
+  baseMaxHp: 100,
+  maxHp: 200,
+  hp: 200,
+  alive: true,
+  m1014Equipped: true,
+  m1014DrawProgress: 1,
+  aiDecisionTimer: 0.6,
+  aiMoveDir: -1,
+  aiBurstMode: false,
+  aiBurstTimer: 0,
+  aiAimHead: false,
+  aiSurgeActive: false,
+  aiSurgeTimer: 0,
+  aiSurgeRollTimer: 1.5
+};
+
+const enemyCombat = {
+  magSize: 7,
+  ammo: 7,
+  reloading: false,
+  reloadTimer: 0,
+  reloadDuration: 1.55,
+  fireCooldown: 0,
+  fireInterval: 0.28,
+  spread: 0.02,
+  minSpread: 0.02,
+  maxSpread: 0.22,
+  spreadPerShot: 0.036,
+  spreadRecoveryRate: 0.14,
+  aimAngle: 0,
+  muzzleFlashTimer: 0,
+  lastShotAngle: 0
+};
+
+// ==================== NÚMEROS FLUTUANTES DE DANO DO JOGADOR ====================
+const damagePopups = [];
+
+function spawnPlayerDamagePopup(amount, isHeadshot, worldX, worldY) {
+  damagePopups.push({
+    amount: Math.round(amount),
+    isHeadshot,
+    x: worldX + (Math.random() * 34 - 17),
+    y: worldY + (Math.random() * 18 - 9),
+    vy: -42 - Math.random() * 14,
+    alpha: 1,
+    life: 0,
+    maxLife: 0.75
+  });
+}
+
+function splitTotalDamageIntoPellets(totalDamage, partsCount) {
+  const count = Math.max(2, Math.min(6, partsCount));
+  const weights = [];
+  let sumWeights = 0;
+  for (let i = 0; i < count; i++) {
+    const w = 0.7 + Math.random() * 0.65;
+    weights.push(w);
+    sumWeights += w;
+  }
+  const chunks = [];
+  let allocated = 0;
+  for (let i = 0; i < count; i++) {
+    if (i === count - 1) {
+      chunks.push(Math.max(1, totalDamage - allocated));
+    } else {
+      const part = Math.max(1, Math.round((totalDamage * weights[i]) / sumWeights));
+      chunks.push(part);
+      allocated += part;
+    }
+  }
+  return chunks;
+}
+
+function updateDamagePopups(dt) {
+  for (let i = damagePopups.length - 1; i >= 0; i--) {
+    const p = damagePopups[i];
+    p.life += dt;
+    p.y += p.vy * dt;
+    p.vy *= 0.94;
+    p.alpha = Math.max(0, 1 - p.life / p.maxLife);
+    if (p.life >= p.maxLife) {
+      damagePopups.splice(i, 1);
+    }
+  }
+}
+
+function drawDamagePopups() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  for (let p of damagePopups) {
+    const sx = p.x - camera.x;
+    ctx.globalAlpha = p.alpha;
+    ctx.font = p.isHeadshot ? 'bold 21px Arial' : 'bold 18px Arial';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(15, 18, 24, 0.85)';
+    ctx.strokeText(`${p.amount}`, sx, p.y);
+    ctx.fillStyle = p.isHeadshot ? '#ff3b3b' : '#ffd43b';
+    ctx.fillText(`${p.amount}`, sx, p.y);
+  }
+  ctx.restore();
+}
+
+// ==================== PROJÉTEIS / BAGOS (PELLETS) DA M1014 ====================
+const pelletTracers = [];
+
+function spawnPelletVolley(startX, startY, centerAngle, spreadRad, pelletCount, maxDist, isPlayerShot) {
+  for (let i = 0; i < pelletCount; i++) {
+    const t = pelletCount > 1 ? (i / (pelletCount - 1)) * 2 - 1 : 0;
+    const fanOffset = t * spreadRad * 0.75 + (Math.random() * 2 - 1) * spreadRad * 0.45;
+    const ang = centerAngle + fanOffset;
+    const dist = maxDist * (0.86 + Math.random() * 0.16);
+    pelletTracers.push({
+      x1: startX,
+      y1: startY,
+      x2: startX + Math.cos(ang) * dist,
+      y2: startY + Math.sin(ang) * dist,
+      isPlayerShot,
+      life: 0,
+      maxLife: 0.12
+    });
+  }
+}
+
+function updatePelletTracers(dt) {
+  for (let i = pelletTracers.length - 1; i >= 0; i--) {
+    pelletTracers[i].life += dt;
+    if (pelletTracers[i].life >= pelletTracers[i].maxLife) {
+      pelletTracers.splice(i, 1);
+    }
+  }
+}
+
+function drawPelletTracers() {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let tr of pelletTracers) {
+    const alpha = Math.max(0, 1 - tr.life / tr.maxLife);
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.strokeStyle = tr.isPlayerShot ? '#ffe066' : '#ff8787';
+    ctx.lineWidth = tr.isPlayerShot ? 2.1 : 1.7;
+    ctx.beginPath();
+    ctx.moveTo(tr.x1 - camera.x, tr.y1);
+    ctx.lineTo(tr.x2 - camera.x, tr.y2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ==================== SISTEMA DE ROUNDS ====================
+const roundSystem = {
+  roundNumber: 1,
+  winsToWinMatch: 5,
+  playerRoundScore: 0,
+  enemyRoundScore: 0,
+  matchWinner: null, // 'player' | 'enemy' | null
+  roundPointAwarded: false,
+  phase: 'prep', // 'prep' | 'combat' | 'round_end' | 'match_end'
+  prepDuration: 5,
+  prepTimer: 5,
+  roundDuration: 300, // 5 minutos (300 segundos)
+  roundTimeLeft: 300,
+  roundEndTimer: 0,
+  roundEndDuration: 2.2,
+  endReason: '', // 'timeout' | 'ko'
+  leftSpawnX: 160,
+  rightSpawnX: 1240,
+  prepBoxLeft: 105,
+  prepBoxRight: 1295,
+  prepBoxTop: WORLD.groundY - 190,
+  prepBoxBottom: WORLD.groundY + 12,
+  leftBarrierWidth: 165,
+  rightBarrierWidth: 165,
+  barrierHeight: 270
+};
+
+function startRound(num) {
+  roundSystem.roundNumber = num;
+  roundSystem.roundPointAwarded = false;
+  roundSystem.phase = 'prep';
+  roundSystem.prepTimer = roundSystem.prepDuration;
+  roundSystem.roundTimeLeft = roundSystem.roundDuration;
+  roundSystem.roundEndTimer = 0;
+  roundSystem.endReason = '';
+  damagePopups.length = 0;
+  pelletTracers.length = 0;
+
+  const centerArena = (roundSystem.leftSpawnX + roundSystem.rightSpawnX) * 0.5;
+  const halfSpan = 540;
+  roundSystem.leftSpawnX = centerArena - halfSpan;
+  roundSystem.rightSpawnX = centerArena + halfSpan;
+  roundSystem.prepBoxLeft = roundSystem.leftSpawnX - roundSystem.leftBarrierWidth * 0.5;
+  roundSystem.prepBoxRight = roundSystem.rightSpawnX + roundSystem.rightBarrierWidth * 0.5;
+  roundSystem.prepBoxTop = WORLD.groundY - 190;
+  roundSystem.prepBoxBottom = WORLD.groundY + 12;
+
+  // Spawns opostos a cada round: jogador à esquerda, inimigo à direita
+  player.x = roundSystem.leftSpawnX;
+  player.y = WORLD.groundY;
+  player.vy = 0;
+  player.vx = 0;
+  player.facing = 1;
+  player.onGround = true;
+  player.runPhase = 0;
+  player.idlePhase = 0;
+  player.landSquash = 0;
+  player.maxHp = player.baseMaxHp * 2; // 200% da vida padrão
+  player.hp = player.maxHp;
+  player.alive = true;
+
+  enemy.x = roundSystem.rightSpawnX;
+  enemy.y = WORLD.groundY;
+  enemy.vy = 0;
+  enemy.vx = 0;
+  enemy.facing = -1;
+  enemy.onGround = true;
+  enemy.runPhase = 0;
+  enemy.idlePhase = 0;
+  enemy.landSquash = 0;
+  enemy.maxHp = enemy.baseMaxHp * 2; // 200% da vida padrão
+  enemy.hp = enemy.maxHp;
+  enemy.alive = true;
+  enemy.aiDecisionTimer = 0.6;
+  enemy.aiMoveDir = -1;
+  enemy.aiBurstMode = false;
+  enemy.aiBurstTimer = 0;
+  enemy.aiAimHead = false;
+  enemy.aiSurgeActive = false;
+  enemy.aiSurgeTimer = 0;
+  enemy.aiSurgeRollTimer = 1.5;
+
+  m1014Combat.ammo = m1014Combat.magSize;
+  m1014Combat.reloading = false;
+  m1014Combat.reloadTimer = 0;
+  m1014Combat.fireCooldown = 0;
+  m1014Combat.spread = m1014Combat.minSpread;
+  m1014Combat.muzzleFlashTimer = 0;
+
+  enemyCombat.ammo = enemyCombat.magSize;
+  enemyCombat.reloading = false;
+  enemyCombat.reloadTimer = 0;
+  enemyCombat.fireCooldown = 0;
+  enemyCombat.spread = enemyCombat.minSpread;
+  enemyCombat.muzzleFlashTimer = 0;
+
+  camera.x = Math.max(0, player.x - W * 0.22);
+}
+
+function resetMatch() {
+  roundSystem.playerRoundScore = 0;
+  roundSystem.enemyRoundScore = 0;
+  roundSystem.matchWinner = null;
+  fireStick.active = false;
+  fireStick.touchId = null;
+  fireStick.knobX = fireStick.baseX;
+  fireStick.knobY = fireStick.baseY;
+  fireStick.magnitude = 0;
+  startRound(1);
+}
+
+function exitMatchToLobby() {
+  fireStick.active = false;
+  fireStick.touchId = null;
+  fireStick.knobX = fireStick.baseX;
+  fireStick.knobY = fireStick.baseY;
+  fireStick.magnitude = 0;
+  joystick.active = false;
+  joystick.touchId = null;
+  joystick.valueX = 0;
+  joystick.knobX = joystick.baseX;
+  joystick.knobY = joystick.baseY;
+  jumpBtn.pressed = false;
+  jumpBtn.touchId = null;
+  enemy.aiBurstMode = false;
+  enemy.aiSurgeActive = false;
+  settingsState.open = false;
+  lobbySystem.screen = 'lobby';
+  camera.x = 0;
+}
+
+function enterMatchFromLobby() {
+  requestGameFullscreen();
+  settingsState.open = false;
+  lobbySystem.screen = 'match';
+  resetMatch();
+}
+
+function checkMatchWinner() {
+  if (roundSystem.playerRoundScore >= roundSystem.winsToWinMatch) {
+    roundSystem.matchWinner = 'player';
+    roundSystem.phase = 'match_end';
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+    awardCoins(100, 'BOOYAH');
+    return true;
+  }
+  if (roundSystem.enemyRoundScore >= roundSystem.winsToWinMatch) {
+    roundSystem.matchWinner = 'enemy';
+    roundSystem.phase = 'match_end';
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+    return true;
+  }
+  return false;
+}
+
+startRound(1);
+
+function startM1014Draw() {
+  if (!player.m1014Equipped) {
+    player.weaponSlots[0] = { name: 'M1014', ammo: '∞', equipped: true };
+    player.weaponSlots[1] = { name: 'VAZIO', ammo: '', equipped: false };
+    player.weaponSlots[2] = { name: 'PUNHO', ammo: '', equipped: false };
+    player.activeSlot = 0;
+    player.m1014Equipped = true;
+    player.m1014DrawProgress = 0.01;
+    if (m1014Combat.ammo <= 0) {
+      m1014Combat.ammo = m1014Combat.magSize;
+      m1014Combat.reloading = false;
+      m1014Combat.reloadTimer = 0;
+    }
+  }
+}
+
+function swapFromRightSubSlot() {
+  if (player.m1014Equipped && player.weaponSlots[2].name === 'PUNHO') {
+    player.weaponSlots[0] = { name: 'PUNHO', ammo: '', equipped: true };
+    player.weaponSlots[1] = { name: 'M1014', ammo: '∞', equipped: false };
+    player.weaponSlots[2] = { name: 'VAZIO', ammo: '', equipped: false };
+    player.activeSlot = 0;
+    player.m1014Equipped = false;
+    player.m1014DrawProgress = 0;
+    fireStick.active = false;
+    fireStick.touchId = null;
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+    fireStick.magnitude = 0;
+  }
+}
+
+// ==================== CONTROLES (ANALÓGICO + BOTÃO DE PULO + TECLADO) ====================
+const joystick = {
+  active: false,
+  touchId: null,
+  baseX: 165,
+  baseY: H - 125,
+  outerR: 68,
+  knobR: 28,
+  knobX: 165,
+  knobY: H - 125,
+  valueX: 0 // -1 a 1
+};
+
+const jumpBtn = {
+  x: W - 155,
+  y: H * 0.56, // Metade superior/direita conforme pedido
+  r: 54,
+  pressed: false,
+  touchId: null
+};
+
+const keys = { left: false, right: false, up: false };
+
+function updateUIPositions() {
+  joystick.baseX = 165;
+  joystick.baseY = H - 125;
+  if (!joystick.active) {
+    joystick.knobX = joystick.baseX;
+    joystick.knobY = joystick.baseY;
+  }
+  jumpBtn.x = W - 155;
+  jumpBtn.y = H * 0.44;
+  fireStick.baseX = W - 225;
+  fireStick.baseY = H - 125;
+  if (!fireStick.active) {
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+  }
+}
+
+// ==================== RENDERIZAÇÃO DO CENÁRIO ====================
+function drawWorld() {
+  // Céu limpo diurno com horizonte suave
+  const sky = ctx.createLinearGradient(0, 0, 0, WORLD.groundY);
+  sky.addColorStop(0, '#6ba4d9');
+  sky.addColorStop(0.65, '#9ec8eb');
+  sky.addColorStop(1, '#cbe3f5');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, WORLD.groundY);
+
+  // Nuvens distantes bem sutis (parallax leve)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  for (let i = 0; i < 6; i++) {
+    const cx = ((i * 380 - camera.x * 0.12) % (W + 300) + (W + 300)) % (W + 300) - 150;
+    const cy = 90 + (i % 3) * 45;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+    ctx.arc(cx + 30, cy - 8, 42, 0, Math.PI * 2);
+    ctx.arc(cx + 68, cy, 32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.save();
+  ctx.translate(-camera.x, 0);
+
+  const visibleStart = camera.x - 100;
+  const visibleEnd = camera.x + W + 100;
+
+  // 1. Camada de Terra Reta
+  const dirtGrad = ctx.createLinearGradient(0, WORLD.groundY, 0, H);
+  dirtGrad.addColorStop(0, '#6e472b');
+  dirtGrad.addColorStop(0.25, '#593720');
+  dirtGrad.addColorStop(1, '#3b2313');
+  ctx.fillStyle = dirtGrad;
+  ctx.fillRect(visibleStart, WORLD.groundY, W + 200, H - WORLD.groundY);
+
+  // Textura sutil de cascalho na terra
+  ctx.fillStyle = '#472b18';
+  const step = 48;
+  const startGrid = Math.floor(visibleStart / step) * step;
+  for (let gx = startGrid; gx < visibleEnd; gx += step) {
+    const hash = Math.abs(Math.sin(gx * 12.9898));
+    ctx.fillRect(gx + 10, WORLD.groundY + 24 + (hash * 60), 6, 4);
+    ctx.fillRect(gx + 28, WORLD.groundY + 55 + ((1 - hash) * 50), 8, 5);
+  }
+
+  // 2. Pedras encravadas na terra e algumas na superfície
+  for (let s of stones) {
+    if (s.x < visibleStart || s.x > visibleEnd) continue;
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    ctx.fillStyle = s.shade;
+    ctx.strokeStyle = '#2c2f36';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s.rx, s.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Brilho superior da pedra
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.beginPath();
+    ctx.ellipse(-s.rx * 0.2, -s.ry * 0.3, s.rx * 0.5, s.ry * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Pedras pequenas apoiadas sobre o chão
+  for (let i = -10; i < 90; i++) {
+    const rx = i * 290 + 140;
+    if (rx < visibleStart || rx > visibleEnd) continue;
+    ctx.fillStyle = '#676d78';
+    ctx.strokeStyle = '#292c33';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(rx - 14, WORLD.groundY + 2);
+    ctx.lineTo(rx - 9, WORLD.groundY - 9);
+    ctx.lineTo(rx + 4, WORLD.groundY - 11);
+    ctx.lineTo(rx + 15, WORLD.groundY + 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 3. Faixa de Grama Reta no Topo do Chão
+  ctx.fillStyle = '#2d8527';
+  ctx.fillRect(visibleStart, WORLD.groundY - 4, W + 200, 14);
+  ctx.fillStyle = '#3ea836';
+  ctx.fillRect(visibleStart, WORLD.groundY - 4, W + 200, 5);
+
+  // 4. Lâminas de Grama com Animação Leve de Vento
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = 'round';
+  for (let g of grassBlades) {
+    if (g.x < visibleStart || g.x > visibleEnd) continue;
+    const wind = Math.sin(WORLD.time * 2.4 + g.phase) * 3.2;
+    ctx.strokeStyle = g.color;
+    ctx.beginPath();
+    ctx.moveTo(g.x, WORLD.groundY - 2);
+    ctx.quadraticCurveTo(
+      g.x + g.lean * 0.4,
+      WORLD.groundY - g.h * 0.5,
+      g.x + g.lean + wind,
+      WORLD.groundY - g.h
+    );
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ==================== BARREIRAS VERTICAIS DE PREPARAÇÃO (5 SEGUNDOS) ====================
+function drawSingleVerticalBarrier(x, y, w, h) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  const pulse = 0.5 + 0.5 * Math.sin(WORLD.time * 5);
+  const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+  bgGrad.addColorStop(0, `rgba(220, 25, 35, ${0.15 + pulse * 0.06})`);
+  bgGrad.addColorStop(0.5, `rgba(255, 55, 65, ${0.24 + pulse * 0.08})`);
+  bgGrad.addColorStop(1, `rgba(150, 10, 20, ${0.16 + pulse * 0.06})`);
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(x, y, w, h);
+
+  const waveShades = [
+    'rgba(255, 90, 100, 0.36)',
+    'rgba(235, 30, 45, 0.30)',
+    'rgba(255, 130, 135, 0.25)',
+    'rgba(180, 15, 28, 0.28)'
+  ];
+
+  for (let i = 0; i < 4; i++) {
+    const wavePeriod = 120;
+    const shift = ((WORLD.time * (95 + i * 22) + i * 48) % wavePeriod) - wavePeriod;
+    ctx.strokeStyle = waveShades[i];
+    ctx.lineWidth = 3.5 + (i % 2) * 1.5;
+    ctx.beginPath();
+    for (let wy = y - wavePeriod; wy <= y + h + wavePeriod; wy += 16) {
+      const waveX = x + w * (0.2 + i * 0.2) + Math.sin((wy + shift) * 0.045 + WORLD.time * 4 + i) * 12;
+      if (wy === y - wavePeriod) ctx.moveTo(waveX, wy);
+      else ctx.lineTo(waveX, wy);
+    }
+    ctx.stroke();
+  }
+
+  for (let b = 0; b < 2; b++) {
+    const bandY = y + (((WORLD.time * 120 + b * 140) % (h + 80)) - 40);
+    const bandGrad = ctx.createLinearGradient(x, bandY - 18, x, bandY + 18);
+    bandGrad.addColorStop(0, 'rgba(255, 40, 50, 0)');
+    bandGrad.addColorStop(0.5, 'rgba(255, 110, 115, 0.28)');
+    bandGrad.addColorStop(1, 'rgba(255, 40, 50, 0)');
+    ctx.fillStyle = bandGrad;
+    ctx.fillRect(x, bandY - 18, w, 36);
+  }
+
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = `rgba(255, 70, 80, ${0.75 + pulse * 0.22})`;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+function drawRoundPrepBox() {
+  if (roundSystem.phase !== 'prep') return;
+
+  const h = roundSystem.barrierHeight;
+  const y = roundSystem.prepBoxBottom - h;
+
+  const leftW = roundSystem.leftBarrierWidth;
+  const leftX = roundSystem.leftSpawnX - leftW * 0.5 - camera.x;
+  drawSingleVerticalBarrier(leftX, y, leftW, h);
+
+  const rightW = roundSystem.rightBarrierWidth;
+  const rightX = roundSystem.rightSpawnX - rightW * 0.5 - camera.x;
+  drawSingleVerticalBarrier(rightX, y, rightW, h);
+}
+
+// ==================== DESENHO DETALHADO DA M1014 ====================
+function drawM1014(x, y, scale, angle) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+
+  const gunBlack = '#1b1d21';
+  const gunDark = '#111316';
+  const gunHighlight = '#3b4048';
+  const gunMid = '#26292f';
+
+  // Haste inferior de conexão da coronha retrátil
+  ctx.fillStyle = gunMid;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(-56, -2, 26, 4);
+  ctx.strokeRect(-56, -2, 26, 4);
+
+  // Coronha retrátil traseira + apoio superior inclinado
+  ctx.fillStyle = gunBlack;
+  ctx.beginPath();
+  ctx.moveTo(-66, -11);
+  ctx.lineTo(-34, -4);
+  ctx.lineTo(-34, 1);
+  ctx.lineTo(-56, 3);
+  ctx.lineTo(-56, 13);
+  ctx.lineTo(-66, 15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Recorte/janela interna da coronha
+  ctx.fillStyle = '#0d0f12';
+  ctx.fillRect(-62, 3, 4, 8);
+
+  // Pistol grip (empunhadura anatômica inferior)
+  ctx.fillStyle = gunBlack;
+  ctx.beginPath();
+  ctx.moveTo(-32, 1);
+  ctx.lineTo(-20, 1);
+  ctx.lineTo(-17, 17);
+  ctx.lineTo(-28, 18);
+  ctx.quadraticCurveTo(-31, 10, -32, 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Ranhuras da empunhadura
+  ctx.strokeStyle = gunHighlight;
+  ctx.lineWidth = 1;
+  for (let ry = 4; ry <= 14; ry += 2.5) {
+    ctx.beginPath();
+    ctx.moveTo(-28, ry);
+    ctx.lineTo(-21, ry);
+    ctx.stroke();
+  }
+
+  // Guarda-mato e gatilho
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-19, 3);
+  ctx.lineTo(-10, 3);
+  ctx.quadraticCurveTo(-10, 9, -18, 9);
+  ctx.fillStyle = gunHighlight;
+  ctx.fillRect(-16, 4, 2, 4);
+  ctx.stroke();
+
+  // Receiver (corpo central da espingarda)
+  ctx.fillStyle = gunBlack;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(-33, -7, 36, 10, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Trilho superior picatinny
+  ctx.fillStyle = gunMid;
+  ctx.fillRect(-26, -10, 26, 3);
+  ctx.fillStyle = gunDark;
+  for (let rx = -24; rx <= -2; rx += 4) {
+    ctx.fillRect(rx, -10, 2, 2);
+  }
+
+  // Alça de mira traseira e massa de mira dianteira
+  ctx.fillStyle = gunBlack;
+  ctx.beginPath();
+  ctx.moveTo(-29, -7);
+  ctx.lineTo(-27, -13);
+  ctx.lineTo(-23, -13);
+  ctx.lineTo(-22, -7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(56, -7);
+  ctx.lineTo(58, -13);
+  ctx.lineTo(62, -13);
+  ctx.lineTo(63, -6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Janela de ejeção lateral
+  ctx.fillStyle = gunHighlight;
+  ctx.fillRect(-17, -4.5, 11, 3.5);
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-17, -4.5, 11, 3.5);
+
+  // Handguard (guarda-mão dianteiro texturizado)
+  ctx.fillStyle = gunBlack;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(3, -3, 28, 8, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Textura estriada no guarda-mão
+  ctx.strokeStyle = gunHighlight;
+  ctx.lineWidth = 1;
+  for (let hx = 6; hx <= 28; hx += 3) {
+    ctx.beginPath();
+    ctx.moveTo(hx, -1.5);
+    ctx.lineTo(hx, 3.5);
+    ctx.stroke();
+  }
+
+  // Cano principal superior longo
+  ctx.fillStyle = gunMid;
+  ctx.strokeStyle = gunDark;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(3, -6.5, 62, 3.5);
+  ctx.strokeRect(3, -6.5, 62, 3.5);
+
+  // Brilho metálico no cano
+  ctx.fillStyle = gunHighlight;
+  ctx.fillRect(6, -5.8, 56, 1.1);
+
+  // Tubo de munição inferior + suporte e boca do cano
+  ctx.fillStyle = gunBlack;
+  ctx.fillRect(31, 2.5, 31, 3.2);
+  ctx.strokeRect(31, 2.5, 31, 3.2);
+
+  // Abraçadeira e boca da M1014
+  ctx.fillStyle = gunMid;
+  ctx.fillRect(45, -7, 3, 13);
+  ctx.strokeRect(45, -7, 3, 13);
+  ctx.fillRect(62, -7.5, 4.5, 14);
+  ctx.strokeRect(62, -7.5, 4.5, 14);
+
+  ctx.restore();
+}
+
+// ==================== DESENHO ARTICULADO DO PERSONAGEM (ADAM 2D LATERAL) ====================
+// Função auxiliar para desenhar membros articulados (coxa/canela, braço/antebraço) com anatomia
+function drawLimbSegment(x1, y1, angle, length, rTop, rBottom, fillColor, strokeColor) {
+  const x2 = x1 + Math.cos(angle) * length;
+  const y2 = y1 + Math.sin(angle) * length;
+  const perp = angle + Math.PI / 2;
+
+  ctx.fillStyle = fillColor;
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 2;
+
+  ctx.beginPath();
+  ctx.moveTo(x1 + Math.cos(perp) * rTop, y1 + Math.sin(perp) * rTop);
+  ctx.lineTo(x2 + Math.cos(perp) * rBottom, y2 + Math.sin(perp) * rBottom);
+  ctx.arc(x2, y2, rBottom, perp, perp + Math.PI);
+  ctx.lineTo(x1 - Math.cos(perp) * rTop, y1 - Math.sin(perp) * rTop);
+  ctx.arc(x1, y1, rTop, perp + Math.PI, perp);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  return { x: x2, y: y2 };
+}
+
+function drawProfileMaskOverlay(maskType, outline) {
+  if (!maskType || maskType === 'none') return;
+
+  ctx.save();
+  if (maskType === 'bandana_symbols') {
+    // Bandana preta cobrindo a parte inferior do rosto E o pescoço inteiro com símbolos brancos espalhados
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-8, -1);
+    ctx.lineTo(10.5, 0);
+    ctx.lineTo(9.5, 10);
+    ctx.lineTo(7, 19);
+    ctx.lineTo(-6, 19);
+    ctx.quadraticCurveTo(-8, 11, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    const pts = [
+      [-4, 2], [2, 2], [7, 2.5],
+      [-2, 6], [4.5, 6.5], [1, 9],
+      [-3.5, 13.5], [2.5, 14], [-1, 17]
+    ];
+    for (let i = 0; i < pts.length; i++) {
+      const [sx, sy] = pts[i];
+      if (i % 3 === 0) {
+        ctx.beginPath();
+        ctx.moveTo(sx - 1.6, sy); ctx.lineTo(sx + 1.6, sy);
+        ctx.moveTo(sx, sy - 1.6); ctx.lineTo(sx, sy + 1.6);
+        ctx.stroke();
+      } else if (i % 3 === 1) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 1.6);
+        ctx.lineTo(sx + 1.6, sy);
+        ctx.lineTo(sx, sy + 1.6);
+        ctx.lineTo(sx - 1.6, sy);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+  } else if (maskType === 'mask_nose_dot') {
+    // Máscara preta com um ponto branco no nariz
+    ctx.fillStyle = '#121417';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-7, -2);
+    ctx.lineTo(11.5, 0.5);
+    ctx.lineTo(9.5, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Ponto branco no nariz
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(9.8, 0.8, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (maskType === 'mask_red_dark_eyes') {
+    // Máscara de plástico vermelho com região dos olhos em azul escuro e preto bem sombria
+    ctx.fillStyle = '#c9182b';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-8, -8);
+    ctx.quadraticCurveTo(6, -11, 9.5, -4);
+    ctx.lineTo(12, 1);
+    ctx.lineTo(9.5, 10);
+    ctx.quadraticCurveTo(0, 12, -7, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Brilho plástico vermelho
+    ctx.strokeStyle = 'rgba(255, 140, 150, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-4, -7);
+    ctx.lineTo(6, -7);
+    ctx.stroke();
+
+    // Região dos olhos sombria (azul escuro profundo + preto)
+    ctx.fillStyle = '#070b14';
+    ctx.strokeStyle = '#0d1b38';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(1.5, -5.5, 8.5, 5.2, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#12264d';
+    ctx.beginPath();
+    ctx.ellipse(6.3, -2.8, 2.5, 1.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCharacter2D(actor, combatState, isAimingOrFiring, skinOverride = null) {
+  ctx.save();
+  const screenX = actor.x - camera.x;
+  ctx.translate(screenX, actor.y);
+
+  // Sombra realista no chão
+  const distFromGround = Math.max(0, WORLD.groundY - actor.y);
+  const shadowScale = Math.max(0.45, 1 - distFromGround / 260);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(0, distFromGround + 2, 26 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (!actor.alive) {
+    ctx.globalAlpha = 0.45;
+  }
+
+  ctx.scale(actor.facing, 1);
+
+  // Cálculo das poses (Corrida vs Pulo vs Parado)
+  const isRunning = actor.onGround && Math.abs(actor.vx) > 0.35;
+  const isJumping = !actor.onGround;
+
+  let bodyLean = 0.04;
+  let hipOffsetY = 0;
+
+  // Ângulos das articulações (em radianos, Math.PI/2 = apontando para baixo)
+  let rThigh = Math.PI / 2, rKnee = 0.08;
+  let lThigh = Math.PI / 2, lKnee = 0.08;
+  let rShoulder = Math.PI / 2 + 0.06, rElbow = -0.18;
+  let lShoulder = Math.PI / 2 - 0.06, lElbow = -0.18;
+
+  if (isJumping) {
+    // Pose dinâmica de pulo
+    bodyLean = 0.14;
+    if (actor.vy < 0) {
+      // Subindo: perna da frente dobrada, perna de trás estendida, braços erguidos
+      rThigh = Math.PI / 2 - 0.72;
+      rKnee = 1.15;
+      lThigh = Math.PI / 2 + 0.32;
+      lKnee = 0.45;
+      rShoulder = Math.PI / 2 + 0.75;
+      rElbow = -0.85;
+      lShoulder = Math.PI / 2 - 0.95;
+      lElbow = -0.75;
+    } else {
+      // Caindo: preparando pernas para aterrissagem
+      rThigh = Math.PI / 2 - 0.42;
+      rKnee = 0.65;
+      lThigh = Math.PI / 2 + 0.15;
+      lKnee = 0.35;
+      rShoulder = Math.PI / 2 + 0.55;
+      rElbow = -0.45;
+      lShoulder = Math.PI / 2 - 0.65;
+      lElbow = -0.45;
+    }
+  } else if (isRunning) {
+    // Ciclo completo de CORRIDA atlética (tronco inclinado, passada ampla, braços dobrados em 90°)
+    const t = actor.runPhase;
+    bodyLean = 0.24; // Inclinação para frente de corrida
+    hipOffsetY = -Math.abs(Math.sin(t)) * 6 + 2;
+
+    // Perna Direita (frente)
+    const swingR = Math.sin(t);
+    rThigh = Math.PI / 2 - swingR * 0.88;
+    rKnee = swingR > 0 ? 0.25 + (1 - swingR) * 0.4 : 0.35 + Math.abs(swingR) * 1.15;
+
+    // Perna Esquerda (oposta)
+    const swingL = Math.sin(t + Math.PI);
+    lThigh = Math.PI / 2 - swingL * 0.88;
+    lKnee = swingL > 0 ? 0.25 + (1 - swingL) * 0.4 : 0.35 + Math.abs(swingL) * 1.15;
+
+    // Braço Direito (oposto à perna direita, cotovelo dobrado correndo)
+    rShoulder = Math.PI / 2 + swingR * 0.85;
+    rElbow = -1.15 - Math.max(0, -swingR) * 0.35;
+
+    // Braço Esquerdo
+    lShoulder = Math.PI / 2 + swingL * 0.85;
+    lElbow = -1.15 - Math.max(0, -swingL) * 0.35;
+  } else {
+    // Parado (respiração leve e natural)
+    const breath = Math.sin(actor.idlePhase);
+    hipOffsetY = actor.landSquash * 5 + breath * 0.8;
+    bodyLean = 0.03 + breath * 0.012;
+    rShoulder = Math.PI / 2 + 0.05 + breath * 0.03;
+    rElbow = -0.16;
+    lShoulder = Math.PI / 2 - 0.05 - breath * 0.03;
+    lElbow = -0.16;
+  }
+
+  // Animação de puxada e pose relaxada da M1014 (funciona no chão e durante pulo)
+  const isDrawingM1014 = actor.m1014Equipped && actor.m1014DrawProgress > 0 && actor.m1014DrawProgress < 1;
+  const isArmedM1014 = actor.m1014Equipped && actor.m1014DrawProgress >= 1;
+  const aimingNow = isArmedM1014 && isAimingOrFiring;
+
+  let m1014Pose = null;
+
+  if (isDrawingM1014) {
+    const p = actor.m1014DrawProgress;
+    if (p < 0.5) {
+      // Fase 1 (ida): o braço vai pela frente, sobe por cima do ombro e vai até as costas buscar a arma
+      const k = p / 0.5;
+      if (k < 0.55) {
+        const f = k / 0.55;
+        // Vai pela frente e sobe por cima do ombro
+        rShoulder = 0.25 - f * 1.95;
+        rElbow = -0.75 + f * 0.55;
+      } else {
+        const b = (k - 0.55) / 0.45;
+        // Passa por cima do ombro até as costas para alcançar a arma
+        rShoulder = -1.7 - b * 1.45;
+        rElbow = -0.2 - b * 1.25;
+      }
+      lShoulder = Math.PI / 2 - k * 0.35;
+      lElbow = -0.22 - k * 0.2;
+
+      m1014Pose = null;
+    } else {
+      // Fase 2 (volta): giro/arco por cima da cabeça junto com o braço até encaixar na pose final
+      const k = (p - 0.5) / 0.5;
+      const ease = 1 - Math.pow(1 - k, 2.2);
+      const arcLift = Math.sin(k * Math.PI) * 0.35;
+      rShoulder = -3.15 * (1 - ease) + (0.98 - arcLift) * ease;
+      rElbow = -1.45 * (1 - ease) - 0.44 * ease;
+      lShoulder = (Math.PI / 2 - 0.35) * (1 - ease) + (1.18 - arcLift * 0.6) * ease;
+      lElbow = -0.42 * (1 - ease) - 0.32 * ease;
+
+      // Calcula a mão direita e eleva o arco por cima da cabeça (y bem alto no meio do arco)
+      const rShAngle = rShoulder - bodyLean;
+      const rElAngle = rShAngle + rElbow;
+      const rElX = 1 + Math.cos(rShAngle) * 24;
+      const rElY = -40 + Math.sin(rShAngle) * 24;
+      const rHandX = rElX + Math.cos(rElAngle) * 26;
+      const rHandY = rElY + Math.sin(rElAngle) * 26;
+
+      const overHeadArc = Math.sin(k * Math.PI);
+      const finalX = 29;
+      const finalY = -14;
+      const finalAngle = 0.34;
+
+      m1014Pose = {
+        x: rHandX * (1 - ease) + finalX * ease + overHeadArc * 6,
+        y: Math.min(rHandY, -82 * overHeadArc) * (1 - ease * 0.7) + finalY * ease - overHeadArc * 24,
+        angle: (-1.8 * (1 - ease) + finalAngle * ease) - overHeadArc * 0.55,
+        scale: 0.5
+      };
+    }
+  } else if (aimingNow) {
+    // Animação de atirar: ambos os braços esticados apontando a M1014 na direção da mira
+    const kickback = combatState.muzzleFlashTimer > 0 ? -5 * (combatState.muzzleFlashTimer / 0.08) : 0;
+    const kickAngle = combatState.muzzleFlashTimer > 0 ? -0.14 * (combatState.muzzleFlashTimer / 0.08) : 0;
+    const aimAng = combatState.aimAngle;
+
+    rShoulder = aimAng + bodyLean - 0.04;
+    rElbow = -0.06;
+    lShoulder = aimAng + bodyLean + 0.05;
+    lElbow = -0.08;
+
+    const gunOriginX = 22 + kickback;
+    const gunOriginY = -36;
+    m1014Pose = {
+      x: gunOriginX + Math.cos(aimAng) * 14,
+      y: gunOriginY + Math.sin(aimAng) * 14,
+      angle: aimAng + kickAngle,
+      scale: 0.5
+    };
+  } else if (isArmedM1014) {
+    // Pose relaxada segurando a M1014 mais à frente/fora do tronco com ambos os braços baixados na arma
+    const breatheHold = isRunning ? Math.sin(actor.runPhase) * 0.03 : Math.sin(actor.idlePhase) * 0.015;
+    rShoulder = 0.98 + breatheHold;
+    rElbow = -0.44;
+    lShoulder = 1.18 + breatheHold;
+    lElbow = -0.32;
+
+    m1014Pose = {
+      x: 29,
+      y: -14 + breatheHold * 16,
+      angle: 0.34 + breatheHold,
+      scale: 0.5
+    };
+  }
+
+  const activeSkin = skinOverride || SKINS.padrao;
+
+  // Paleta fiel ao Adam (Free Fire) da imagem de referência + skin ativa
+  const skinBase = '#b87d5b';
+  const skinShadow = '#966143';
+  const shirtLight = activeSkin.shirtLight;
+  const shirtMid = activeSkin.shirtMid;
+  const shirtDark = activeSkin.shirtDark;
+  const pantsDark = activeSkin.pantsDark;
+  const pantsMid = activeSkin.pantsMid;
+  const bootColor = activeSkin.bootColor;
+  const hairBrown = '#694933';
+  const hairFade = '#3a2b20';
+  const outline = '#171412';
+
+  const hipX = 0;
+  const hipY = -72 + hipOffsetY;
+
+  // Função para desenhar uma perna completa (Coxa + Canela + Coturno Militar / Tênis)
+  const drawLeg = (thighAngle, kneeBend, isBack) => {
+    const pColor = isBack ? pantsDark : pantsMid;
+    const knee = drawLimbSegment(hipX, hipY, thighAngle, 31, 9.5, 7.5, pColor, outline);
+    const shinAngle = thighAngle + kneeBend;
+    const ankle = drawLimbSegment(knee.x, knee.y, shinAngle, 26, 7.2, 6, pColor, outline);
+
+    ctx.save();
+    ctx.translate(ankle.x, ankle.y);
+    ctx.rotate(shinAngle - Math.PI / 2);
+
+    ctx.fillStyle = bootColor;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2;
+
+    if (activeSkin.shoeType === 'sneaker_red_stripe') {
+      // Tênis branco com um risco vermelho
+      ctx.beginPath();
+      ctx.roundRect(-6.5, -9, 13, 15, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-6, 3);
+      ctx.lineTo(15, 4);
+      ctx.quadraticCurveTo(18, 7.5, 16, 12.5);
+      ctx.lineTo(-7, 12.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Risco vermelho característico no tênis branco
+      ctx.strokeStyle = activeSkin.stripeColor || '#e03131';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-4, 7.5);
+      ctx.lineTo(13, 7.5);
+      ctx.stroke();
+
+      ctx.fillStyle = activeSkin.soleColor || '#cfd5dd';
+      ctx.fillRect(-7, 10, 23, 2.8);
+    } else {
+      // Coturno Militar (cano alto até metade da canela)
+      ctx.beginPath();
+      ctx.roundRect(-6.5, -14, 13, 21, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-6, 4);
+      ctx.lineTo(14, 5);
+      ctx.quadraticCurveTo(18, 8, 16, 13);
+      ctx.lineTo(-7, 13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = activeSkin.soleColor || '#332d27';
+      ctx.fillRect(-7, 10, 23, 3);
+    }
+    ctx.restore();
+  };
+
+  // Função para desenhar um braço completo (Bíceps + Antebraço + Mão)
+  const drawArm = (shX, shY, shoulderAngle, elbowBend, isBack) => {
+    const sColor = isBack ? skinShadow : skinBase;
+    const elbow = drawLimbSegment(shX, shY, shoulderAngle, 24, 6.8, 5.6, sColor, outline);
+    const forearmAngle = shoulderAngle + elbowBend;
+    const wrist = drawLimbSegment(elbow.x, elbow.y, forearmAngle, 22, 5.4, 4.2, sColor, outline);
+
+    // Mão proporcional
+    ctx.save();
+    ctx.translate(wrist.x, wrist.y);
+    ctx.rotate(forearmAngle);
+    ctx.fillStyle = sColor;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(4, 0, 5.5, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // 1. Perna e Braço de Trás (profundidade 2D)
+  drawLeg(lThigh, lKnee, true);
+
+  ctx.save();
+  ctx.translate(hipX, hipY);
+  ctx.rotate(bodyLean);
+
+  // Fita dupla laranja-fogo do rabo de cavalo descendo pelas costas até metade do torso
+  if (activeSkin.whitePonytailRibbon) {
+    const sway = Math.sin(WORLD.time * 4.5) * 2.2;
+    ctx.save();
+    ctx.strokeStyle = '#ff5a1f';
+    ctx.fillStyle = '#ff5a1f';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    // Fita 1
+    ctx.beginPath();
+    ctx.moveTo(-10, -54);
+    ctx.quadraticCurveTo(-15 + sway, -38, -12 + sway * 1.2, -23);
+    ctx.stroke();
+    // Fita 2
+    ctx.beginPath();
+    ctx.moveTo(-9, -54);
+    ctx.quadraticCurveTo(-17 - sway * 0.6, -37, -15 - sway, -22);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Braço de trás (apoio mais baixo na parte frontal/guarda-mão da M1014)
+  drawArm(2, -40, lShoulder - bodyLean, lElbow, true);
+
+  // 2. Quadril, Cinto e Fivela
+  ctx.fillStyle = pantsMid;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-10, -4, 20, 12, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cinto preto com fivela metálica
+  ctx.fillStyle = '#18181a';
+  ctx.fillRect(-10, -4, 20, 4.5);
+  ctx.fillStyle = '#aeb5bf';
+  ctx.fillRect(5, -4.5, 5, 5.5);
+
+  // 3. Pescoço
+  ctx.fillStyle = skinShadow;
+  ctx.beginPath();
+  ctx.roundRect(-4, -55, 9, 12, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  // 4. Tronco - Blusa Sem Mangas
+  ctx.fillStyle = shirtLight;
+  ctx.beginPath();
+  ctx.moveTo(-11, -46); // Ombro trás
+  ctx.lineTo(12, -46);  // Ombro frente
+  ctx.lineTo(11, -3);   // Barra frente
+  ctx.lineTo(-10, -3);  // Barra trás
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Dobras na cintura da blusa
+  ctx.strokeStyle = shirtDark;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-9, -11); ctx.lineTo(10, -10);
+  ctx.moveTo(-9, -7);  ctx.lineTo(10, -6);
+  ctx.stroke();
+
+  if (activeSkin.hoodie) {
+    // Capuz cobrindo o pescoço e caído nas costas
+    ctx.fillStyle = activeSkin.hoodColor || shirtMid;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-7, -55);
+    ctx.quadraticCurveTo(-19, -46, -16, -27);
+    ctx.quadraticCurveTo(-10, -25, -9, -36);
+    ctx.lineTo(-9, -44);
+    ctx.lineTo(9, -44);
+    ctx.lineTo(9, -54);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Gola e cordão do capuz no peito
+    ctx.strokeStyle = activeSkin.cordColor || '#6e472b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(8, -44);
+    ctx.lineTo(9, -31);
+    ctx.stroke();
+  }
+
+  // Detalhe sutil no peito se houver
+  if (activeSkin.chestText) {
+    ctx.fillStyle = activeSkin.shirtDark === '#0e0f12' ? '#9aa0a6' : '#4a4d52';
+    ctx.font = 'bold 6px Arial';
+    ctx.fillText(activeSkin.chestText, 2, -28);
+  }
+
+  // 5. Cabeça Humana de Perfil (Proporcional)
+  ctx.save();
+  ctx.translate(2, -64);
+
+  // Crânio / Rosto de perfil
+  ctx.fillStyle = skinBase;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-8, -9);
+  ctx.quadraticCurveTo(6, -12, 9, -4);  // Testa
+  ctx.lineTo(11.5, 1);                    // Nariz
+  ctx.lineTo(9, 3);                       // Abaixo do nariz
+  ctx.lineTo(9.5, 6);                     // Lábios
+  ctx.lineTo(8, 10);                      // Queixo
+  ctx.quadraticCurveTo(0, 12, -6, 6);     // Mandíbula
+  ctx.quadraticCurveTo(-10, 0, -8, -9);   // Nuca
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Lateral raspada (fade escuro)
+  ctx.fillStyle = hairFade;
+  ctx.beginPath();
+  ctx.moveTo(-8, -7);
+  ctx.quadraticCurveTo(-2, -7, 1, -2);
+  ctx.lineTo(-2, 4);
+  ctx.lineTo(-7, 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Topo do cabelo (branco com rabo de cavalo curto ou castanho padrão)
+  if (activeSkin.whitePonytailRibbon) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-9, -7);
+    ctx.quadraticCurveTo(-8, -16, 1, -16);
+    ctx.quadraticCurveTo(8, -16, 11, -10);
+    ctx.lineTo(6, -8);
+    ctx.quadraticCurveTo(-2, -9, -9, -7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Rabo de cavalo bem curto e amarrado atrás da cabeça
+    ctx.beginPath();
+    ctx.moveTo(-9, -8);
+    ctx.quadraticCurveTo(-15, -10, -16, -4);
+    ctx.quadraticCurveTo(-13, -1, -9, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Amarração laranja-fogo no rabo de cavalo
+    ctx.fillStyle = '#ff5a1f';
+    ctx.fillRect(-11.5, -8.5, 3, 5);
+  } else {
+    ctx.fillStyle = hairBrown;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-9, -7);
+    ctx.quadraticCurveTo(-8, -15, 0, -15);
+    ctx.quadraticCurveTo(8, -16, 11, -10);
+    ctx.quadraticCurveTo(9, -6, 3, -7);
+    ctx.quadraticCurveTo(-3, -6, -9, -7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Orelha
+  ctx.fillStyle = skinShadow;
+  ctx.beginPath();
+  ctx.ellipse(-2, 1, 2.2, 3.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Olho e sobrancelha
+  ctx.fillStyle = '#141110';
+  ctx.fillRect(4.5, -4.5, 3.5, 1.3); // Sobrancelha
+  ctx.beginPath();
+  ctx.arc(6.2, -2.2, 1.3, 0, Math.PI * 2); // Olho
+  ctx.fill();
+
+  // Capuz preto cobrindo a cabeça e o pescoço adequadamente
+  if (activeSkin.blackHood) {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-11, 18);
+    ctx.quadraticCurveTo(-13, -14, 0, -16);
+    ctx.quadraticCurveTo(10, -16, 11, -5);
+    ctx.lineTo(7.5, -4);
+    ctx.quadraticCurveTo(6, -12, -1, -12);
+    ctx.quadraticCurveTo(-8, -11, -7.5, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Máscara / Bandana sobreposta ao rosto (e pescoço no caso da bandana com símbolos)
+  drawProfileMaskOverlay(activeSkin.maskType, outline);
+
+  ctx.restore(); // Fim Cabeça
+  ctx.restore(); // Fim Tronco inclinado
+
+  // 6. Perna da Frente (por cima do quadril)
+  drawLeg(rThigh, rKnee, false);
+
+  // 7. M1014 e Braço da Frente (por cima do tronco e ombro)
+  ctx.save();
+  ctx.translate(hipX, hipY);
+  ctx.rotate(bodyLean);
+  if (m1014Pose) {
+    drawM1014(m1014Pose.x, m1014Pose.y, m1014Pose.scale, m1014Pose.angle);
+  }
+  drawArm(1, -40, rShoulder - bodyLean, rElbow, false);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawAdam2D() {
+  drawCharacter2D(player, m1014Combat, fireStick.active && roundSystem.phase === 'combat', getEquippedSkin());
+}
+
+function drawEnemy2D() {
+  const enemyFiring = enemy.m1014Equipped && enemy.m1014DrawProgress >= 1 && (enemyCombat.muzzleFlashTimer > 0 || enemy.aiBurstMode || enemy.aiSurgeActive) && roundSystem.phase === 'combat';
+  drawCharacter2D(enemy, enemyCombat, enemyFiring, SKINS.padrao);
+}
+
+// ==================== PERSONAGEM DE FRENTE NO LOBBY ====================
+function drawFrontLobbyCharacter(centerX, baseY, skin) {
+  const breath = Math.sin(lobbySystem.lobbyIdlePhase);
+  const bobY = breath * 2.2;
+  const gestureWave = lobbySystem.armGestureActive ? Math.sin(lobbySystem.armGestureProgress * Math.PI) : 0;
+
+  const skinBase = '#b87d5b';
+  const skinShadow = '#966143';
+  const hairBrown = '#694933';
+  const hairFade = '#3a2b20';
+  const outline = '#171412';
+
+  ctx.save();
+  ctx.translate(centerX, baseY);
+
+  // Sombra no chão do Lobby
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(0, 4, 42, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.translate(0, bobY);
+
+  const hipY = -74;
+
+  // Pernas de frente
+  const drawFrontLeg = (side) => {
+    const lx = side * 12;
+    const kneeY = hipY + 33;
+    const ankleY = kneeY + 28;
+
+    ctx.fillStyle = skin.pantsMid;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(lx - 9.5, hipY - 2, 19, 64, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(lx, ankleY);
+    if (skin.shoeType === 'sneaker_red_stripe') {
+      ctx.fillStyle = skin.bootColor || '#f4f6f8';
+      ctx.beginPath();
+      ctx.roundRect(-10, -8, 20, 21, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Risco vermelho no tênis branco
+      ctx.strokeStyle = skin.stripeColor || '#e03131';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-8, 4);
+      ctx.lineTo(8, 4);
+      ctx.stroke();
+
+      ctx.fillStyle = skin.soleColor || '#cfd5dd';
+      ctx.fillRect(-10.5, 10, 21, 3.2);
+    } else {
+      ctx.fillStyle = skin.bootColor || '#1c1815';
+      ctx.beginPath();
+      ctx.roundRect(-10, -13, 20, 26, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = skin.soleColor || '#332d27';
+      ctx.fillRect(-10.5, 10, 21, 3.2);
+    }
+    ctx.restore();
+  };
+
+  drawFrontLeg(-1);
+  drawFrontLeg(1);
+
+  // Quadril e cinto de frente
+  ctx.fillStyle = skin.pantsMid;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(-21, hipY - 5, 42, 14, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#18181a';
+  ctx.fillRect(-21, hipY - 5, 42, 5);
+  ctx.fillStyle = '#aeb5bf';
+  ctx.fillRect(-4, hipY - 5.5, 8, 6);
+
+  // Tronco de frente
+  ctx.fillStyle = skin.shirtLight;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-23, hipY - 48);
+  ctx.lineTo(23, hipY - 48);
+  ctx.lineTo(20, hipY - 4);
+  ctx.lineTo(-20, hipY - 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Fita dupla laranja-fogo no tronco/costas quando cabelo branco com fita está ativo
+  if (skin.whitePonytailRibbon) {
+    ctx.save();
+    ctx.strokeStyle = '#ff5a1f';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-5, hipY - 47); ctx.lineTo(-7, hipY - 22);
+    ctx.moveTo(5, hipY - 47);  ctx.lineTo(7, hipY - 22);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Dobras na cintura
+  ctx.strokeStyle = skin.shirtDark;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-17, hipY - 12); ctx.lineTo(17, hipY - 12);
+  ctx.moveTo(-16, hipY - 8);  ctx.lineTo(16, hipY - 8);
+  ctx.stroke();
+
+  if (skin.hoodie) {
+    // Detalhes de gola e cordões quando tem capuz
+    ctx.strokeStyle = skin.cordColor || '#6e472b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-6, hipY - 45); ctx.lineTo(-6, hipY - 31);
+    ctx.moveTo(6, hipY - 45);  ctx.lineTo(6, hipY - 31);
+    ctx.stroke();
+  }
+
+  if (skin.chestText) {
+    ctx.fillStyle = skin.shirtDark === '#0e0f12' ? '#9aa0a6' : '#4a4d52';
+    ctx.font = 'bold 8px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(skin.chestText, 0, hipY - 26);
+  }
+
+  // Braço esquerdo (idle leve)
+  const lShAngle = Math.PI / 2 + 0.08 + breath * 0.03;
+  const lElbow = drawLimbSegment(-24, hipY - 42, lShAngle, 23, 7, 5.8, skinBase, outline);
+  const lWrist = drawLimbSegment(lElbow.x, lElbow.y, lShAngle - 0.14, 21, 5.5, 4.4, skinBase, outline);
+  ctx.fillStyle = skinBase;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.ellipse(lWrist.x, lWrist.y + 3, 6, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Braço direito (faz movimento ocasional no Lobby)
+  const rShAngle = (Math.PI / 2 - 0.08 - breath * 0.03) - gestureWave * 1.15;
+  const rElbowBend = -0.14 - gestureWave * 0.65;
+  const rElbow = drawLimbSegment(24, hipY - 42, rShAngle, 23, 7, 5.8, skinBase, outline);
+  const rWrist = drawLimbSegment(rElbow.x, rElbow.y, rShAngle + rElbowBend, 21, 5.5, 4.4, skinBase, outline);
+  ctx.fillStyle = skinBase;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.ellipse(rWrist.x, rWrist.y + 3, 6, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Pescoço e Cabeça de frente
+  ctx.fillStyle = skinShadow;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-6, hipY - 58, 12, 12, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  if (skin.hoodie) {
+    ctx.fillStyle = skin.hoodColor || skin.shirtMid;
+    ctx.beginPath();
+    ctx.roundRect(-8, hipY - 57, 16, 11, 4);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.save();
+  ctx.translate(0, hipY - 71);
+
+  // Rosto frontal
+  ctx.fillStyle = skinBase;
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-13, -10);
+  ctx.quadraticCurveTo(0, -14, 13, -10);
+  ctx.lineTo(12, 5);
+  ctx.quadraticCurveTo(0, 15, -12, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Cabelo de frente (branco com rabo de cavalo curto ou castanho)
+  if (skin.whitePonytailRibbon) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(-14, -8);
+    ctx.quadraticCurveTo(-12, -19, 0, -19);
+    ctx.quadraticCurveTo(12, -19, 14, -8);
+    ctx.lineTo(11, -5);
+    ctx.quadraticCurveTo(0, -9, -11, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Rabo de cavalo curto aparecendo na lateral
+    ctx.beginPath();
+    ctx.ellipse(-15, -9, 4.5, 3.5, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ff5a1f';
+    ctx.fillRect(-13.5, -11, 2.5, 4);
+  } else {
+    ctx.fillStyle = hairBrown;
+    ctx.beginPath();
+    ctx.moveTo(-14, -8);
+    ctx.quadraticCurveTo(-12, -18, 0, -18);
+    ctx.quadraticCurveTo(12, -18, 14, -8);
+    ctx.lineTo(11, -5);
+    ctx.quadraticCurveTo(0, -9, -11, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Fade lateral
+  ctx.fillStyle = hairFade;
+  ctx.fillRect(-12, -6, 3.5, 7);
+  ctx.fillRect(8.5, -6, 3.5, 7);
+
+  // Sobrancelhas e olhos de frente
+  ctx.fillStyle = '#141110';
+  ctx.fillRect(-8.5, -5.5, 6, 1.5);
+  ctx.fillRect(2.5, -5.5, 6, 1.5);
+  ctx.beginPath();
+  ctx.arc(-5.5, -2.5, 1.7, 0, Math.PI * 2);
+  ctx.arc(5.5, -2.5, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Nariz e boca
+  ctx.strokeStyle = skinShadow;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -2);
+  ctx.lineTo(-1.5, 3);
+  ctx.lineTo(1.5, 3.5);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#5e3826';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-3.5, 7.5);
+  ctx.lineTo(3.5, 7.5);
+  ctx.stroke();
+
+  // Capuz preto cobrindo cabeça e pescoço
+  if (skin.blackHood) {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-15, 17);
+    ctx.quadraticCurveTo(-16, -16, 0, -19);
+    ctx.quadraticCurveTo(16, -16, 15, 17);
+    ctx.lineTo(11, 17);
+    ctx.quadraticCurveTo(11, -13, 0, -15);
+    ctx.quadraticCurveTo(-11, -13, -11, 17);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Máscara / Bandana frontal (cobrindo pescoço quando bandana com símbolos)
+  if (skin.maskType === 'bandana_symbols') {
+    ctx.fillStyle = '#14161a';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-11.5, 0, 23, 18, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    const fPts = [[-8, 3.5], [-3, 3.5], [3, 3.5], [8, 3.5], [-5.5, 8], [0, 8], [5.5, 8], [-4, 14], [4, 14]];
+    for (let i = 0; i < fPts.length; i++) {
+      const [fx, fy] = fPts[i];
+      if (i % 2 === 0) {
+        ctx.beginPath();
+        ctx.arc(fx, fy, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(fx - 1.5, fy); ctx.lineTo(fx + 1.5, fy);
+        ctx.moveTo(fx, fy - 1.5); ctx.lineTo(fx, fy + 1.5);
+        ctx.stroke();
+      }
+    }
+  } else if (skin.maskType === 'mask_nose_dot') {
+    ctx.fillStyle = '#121417';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-11, 0);
+    ctx.lineTo(11, 0);
+    ctx.lineTo(10, 6);
+    ctx.quadraticCurveTo(0, 14, -10, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 3.2, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (skin.maskType === 'mask_red_dark_eyes') {
+    ctx.fillStyle = '#c9182b';
+    ctx.strokeStyle = '#090a0d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-12.5, -9);
+    ctx.quadraticCurveTo(0, -13, 12.5, -9);
+    ctx.lineTo(11.5, 5);
+    ctx.quadraticCurveTo(0, 14, -11.5, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#070b14';
+    ctx.strokeStyle = '#0d1b38';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-10, -6.5, 20, 6.2, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#12264d';
+    ctx.beginPath();
+    ctx.ellipse(-5.2, -3.4, 2.8, 1.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(5.2, -3.4, 2.8, 1.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+// ==================== TELAS DO LOBBY, PERFIL, LOJA, COFRE E CONFIGURAÇÕES ====================
+function drawProfileTopLeft() {
+  const px = 22;
+  const py = 18;
+  const pw = 258;
+  const ph = 56;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.72)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  // Avatar circular
+  const avX = px + 27;
+  const avY = py + ph * 0.5;
+  ctx.fillStyle = '#2b3648';
+  ctx.beginPath();
+  ctx.arc(avX, avY, 17, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffd43b';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Ícone simples de perfil dentro do avatar
+  ctx.fillStyle = '#b87d5b';
+  ctx.beginPath();
+  ctx.arc(avX, avY - 3, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#cbd5e1';
+  ctx.beginPath();
+  ctx.arc(avX, avY + 8, 8.5, Math.PI, 0);
+  ctx.fill();
+
+  // Nick, moedas e status
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px Arial';
+  ctx.fillText(lobbySystem.playerNick, px + 54, py + 22);
+
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 11px Arial';
+  ctx.fillText(`MOEDAS: ${walletSystem.coins}`, px + 148, py + 22);
+
+  const skinName = getEquippedSkin().name;
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 11px Arial';
+  ctx.fillText(skinName, px + 54, py + 41);
+
+  ctx.restore();
+}
+
+function drawSkinPreviewMini(cx, cy, skin) {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Cabeça
+  ctx.fillStyle = '#b87d5b';
+  ctx.strokeStyle = '#171412';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, -24, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#694933';
+  ctx.beginPath();
+  ctx.arc(0, -27, 9, Math.PI, 0);
+  ctx.fill();
+  ctx.stroke();
+
+  // Blusa
+  ctx.fillStyle = skin.shirtLight;
+  ctx.beginPath();
+  ctx.roundRect(-11, -14, 22, 22, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (skin.hoodie) {
+    ctx.strokeStyle = skin.cordColor || '#6e472b';
+    ctx.beginPath();
+    ctx.moveTo(-3, -12); ctx.lineTo(-3, -4);
+    ctx.moveTo(3, -12);  ctx.lineTo(3, -4);
+    ctx.stroke();
+  }
+
+  // Bermuda
+  ctx.fillStyle = skin.pantsMid;
+  ctx.strokeStyle = '#171412';
+  ctx.fillRect(-10, 8, 8.5, 13);
+  ctx.strokeRect(-10, 8, 8.5, 13);
+  ctx.fillRect(1.5, 8, 8.5, 13);
+  ctx.strokeRect(1.5, 8, 8.5, 13);
+
+  // Tênis / Coturno
+  ctx.fillStyle = skin.bootColor;
+  ctx.fillRect(-11, 21, 10, 6);
+  ctx.strokeRect(-11, 21, 10, 6);
+  ctx.fillRect(1, 21, 10, 6);
+  ctx.strokeRect(1, 21, 10, 6);
+
+  if (skin.shoeType === 'sneaker_red_stripe') {
+    ctx.strokeStyle = skin.stripeColor || '#e03131';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-10, 24); ctx.lineTo(-2, 24);
+    ctx.moveTo(2, 24);   ctx.lineTo(10, 24);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawPartIconMini(cx, cy, category, part) {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  if (category === 'head') {
+    if (part.type === 'none') {
+      ctx.fillStyle = '#b87d5b';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'black_hood') {
+      ctx.fillStyle = '#14161a';
+      ctx.strokeStyle = '#090a0d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, Math.PI * 0.85, Math.PI * 2.15);
+      ctx.lineTo(11, 12);
+      ctx.lineTo(6, 12);
+      ctx.lineTo(6, -3);
+      ctx.arc(0, -3, 6, 0, Math.PI, true);
+      ctx.lineTo(-6, 12);
+      ctx.lineTo(-11, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (part.type === 'white_ponytail_ribbon') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, -2, 11, Math.PI, 0);
+      ctx.lineTo(11, 2);
+      ctx.lineTo(-11, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(-12, -2, 4, 3, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ff5a1f';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-4, 2); ctx.lineTo(-6, 14);
+      ctx.moveTo(4, 2);  ctx.lineTo(6, 14);
+      ctx.stroke();
+    } else {
+      const hSrc = SKINS[part.presetId] || SKINS.padrao;
+      ctx.fillStyle = hSrc.shirtMid;
+      ctx.strokeStyle = '#171412';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-12, -11, 24, 22, 7);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else if (category === 'mask') {
+    if (part.type === 'none') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.moveTo(-7, -7); ctx.lineTo(7, 7);
+      ctx.stroke();
+    } else if (part.type === 'bandana_symbols') {
+      ctx.fillStyle = '#14161a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-14, -8, 28, 17, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-7, -2, 1.6, 0, Math.PI * 2);
+      ctx.arc(0, 1, 1.6, 0, Math.PI * 2);
+      ctx.arc(7, -2, 1.6, 0, Math.PI * 2);
+      ctx.arc(0, 6, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (part.type === 'mask_nose_dot') {
+      ctx.fillStyle = '#121417';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-13, -8, 26, 16, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, -1, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (part.type === 'mask_red_dark_eyes') {
+      ctx.fillStyle = '#c9182b';
+      ctx.strokeStyle = '#090a0d';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-13, -10, 26, 20, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(-10, -5, 20, 6);
+      ctx.fillStyle = '#12264d';
+      ctx.fillRect(-7, -3.5, 4, 3);
+      ctx.fillRect(3, -3.5, 4, 3);
+    }
+  } else if (category === 'shirt') {
+    const sSrc = SKINS[part.presetId] || SKINS.padrao;
+    ctx.fillStyle = sSrc.shirtLight;
+    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-13, -11, 26, 22, 5);
+    ctx.fill();
+    ctx.stroke();
+  } else if (category === 'pants') {
+    const pSrc = SKINS[part.presetId] || SKINS.padrao;
+    ctx.fillStyle = pSrc.pantsMid;
+    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 1.8;
+    ctx.fillRect(-12, -10, 10, 20);
+    ctx.strokeRect(-12, -10, 10, 20);
+    ctx.fillRect(2, -10, 10, 20);
+    ctx.strokeRect(2, -10, 10, 20);
+  } else if (category === 'shoes') {
+    const shSrc = SKINS[part.presetId] || SKINS.padrao;
+    ctx.fillStyle = shSrc.bootColor;
+    ctx.strokeStyle = '#171412';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-13, -6, 26, 12, 4);
+    ctx.fill();
+    ctx.stroke();
+    if (shSrc.shoeType === 'sneaker_red_stripe') {
+      ctx.strokeStyle = shSrc.stripeColor || '#e03131';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-10, 0); ctx.lineTo(10, 0);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawLobbyScreen() {
+  drawWorld();
+  drawProfileTopLeft();
+
+  // Botões LOJA, COFRE e CONFIG no lado esquerdo da tela
+  const sideW = 148;
+  const sideH = 44;
+  const sideX = 22;
+  const storeY = H * 0.38;
+  const vaultY = storeY + 54;
+  const settingsY = vaultY + 54;
+
+  lobbyButtons.store = { x: sideX, y: storeY, w: sideW, h: sideH };
+  lobbyButtons.vault = { x: sideX, y: vaultY, w: sideW, h: sideH };
+  lobbyButtons.settings = { x: sideX, y: settingsY, w: sideW, h: sideH };
+
+  ctx.save();
+  // Botão LOJA
+  ctx.fillStyle = lobbySystem.screen === 'store' ? 'rgba(245, 159, 0, 0.92)' : 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(255, 212, 59, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(sideX, storeY, sideW, sideH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 15px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('LOJA', sideX + sideW * 0.5, storeY + 27);
+
+  // Botão COFRE
+  ctx.fillStyle = lobbySystem.screen === 'vault' ? 'rgba(56, 217, 169, 0.92)' : 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(56, 217, 169, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(sideX, vaultY, sideW, sideH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 15px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('COFRE', sideX + sideW * 0.5, vaultY + 27);
+
+  // Botão CONFIGURAÇÕES
+  ctx.fillStyle = settingsState.open ? 'rgba(116, 143, 252, 0.92)' : 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(116, 143, 252, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(sideX, settingsY, sideW, sideH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('CONFIGURAÇÕES', sideX + sideW * 0.5, settingsY + 27);
+
+  // Personagem no centro do Lobby de frente para a câmera com combinação ativa
+  drawFrontLobbyCharacter(W * 0.5, WORLD.groundY + 4, getEquippedSkin());
+
+  // Botão principal para iniciar a partida/rounds
+  const playW = 230;
+  const playH = 56;
+  const playX = W - playW - 28;
+  const playY = H - playH - 28;
+  lobbyButtons.play = { x: playX, y: playY, w: playW, h: playH };
+
+  ctx.fillStyle = '#f59f00';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(playX, playY, playW, playH, 12);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('INICIAR PARTIDA', playX + playW * 0.5, playY + 35);
+
+  // Mensagem temporária de feedback
+  if (lobbySystem.statusTimer > 0 && lobbySystem.statusMessage) {
+    ctx.fillStyle = 'rgba(15, 20, 28, 0.82)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(W * 0.5 - 185, 22, 370, 36, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffd43b';
+    ctx.font = 'bold 13px Arial';
+    ctx.fillText(lobbySystem.statusMessage, W * 0.5, 45);
+  }
+
+  ctx.restore();
+}
+
+function drawSettingsOverlay() {
+  if (!settingsState.open) return;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.84)';
+  ctx.fillRect(0, 0, W, H);
+
+  const panelW = Math.min(540, W - 64);
+  const panelH = 290;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5;
+
+  ctx.fillStyle = 'rgba(16, 22, 32, 0.96)';
+  ctx.strokeStyle = 'rgba(116, 143, 252, 0.9)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px Arial';
+  ctx.fillText('CONFIGURAÇÕES — CONTROLES', panelX + 22, panelY + 36);
+
+  const closeW = 110;
+  const closeH = 34;
+  const closeX = panelX + panelW - closeW - 18;
+  const closeY = panelY + 14;
+  lobbyButtons.back = { x: closeX, y: closeY, w: closeW, h: closeH };
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(closeX, closeY, closeW, closeH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('FECHAR', closeX + closeW * 0.5, closeY + 21);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 14px Arial';
+  ctx.fillText('ESCOLHA O TIPO DE CONTROLE:', panelX + 22, panelY + 86);
+
+  const btnW = (panelW - 60) * 0.5;
+  const btnH = 64;
+  const btnY = panelY + 106;
+  const mobX = panelX + 22;
+  const kbmX = mobX + btnW + 16;
+
+  lobbyButtons.modeMobileBtn = { x: mobX, y: btnY, w: btnW, h: btnH };
+  lobbyButtons.modeKbMouseBtn = { x: kbmX, y: btnY, w: btnW, h: btnH };
+
+  const isMob = settingsState.controlMode === 'mobile';
+
+  // Botão MOBILE
+  ctx.fillStyle = isMob ? 'rgba(56, 217, 169, 0.25)' : 'rgba(255, 255, 255, 0.05)';
+  ctx.strokeStyle = isMob ? '#38d9a9' : 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = isMob ? 2.5 : 1.5;
+  ctx.beginPath();
+  ctx.roundRect(mobX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = isMob ? '#38d9a9' : '#ffffff';
+  ctx.font = 'bold 16px Arial';
+  ctx.fillText('MOBILE', mobX + btnW * 0.5, btnY + 28);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '11px Arial';
+  ctx.fillText('Analógico, Pulo e Tiro Touch', mobX + btnW * 0.5, btnY + 48);
+
+  // Botão TECLADO E MOUSE
+  ctx.fillStyle = !isMob ? 'rgba(116, 143, 252, 0.25)' : 'rgba(255, 255, 255, 0.05)';
+  ctx.strokeStyle = !isMob ? '#748ffc' : 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = !isMob ? 2.5 : 1.5;
+  ctx.beginPath();
+  ctx.roundRect(kbmX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = !isMob ? '#748ffc' : '#ffffff';
+  ctx.font = 'bold 16px Arial';
+  ctx.fillText('TECLADO E MOUSE', kbmX + btnW * 0.5, btnY + 28);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '11px Arial';
+  ctx.fillText('A/D ou Setas + Espaço + HUD', kbmX + btnW * 0.5, btnY + 48);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 12px Arial';
+  ctx.fillText(`Modo atual: ${isMob ? 'Mobile' : 'Teclado e Mouse'}  •  Tela cheia ativa ao interagir`, panelX + panelW * 0.5, panelY + 216);
+
+  ctx.restore();
+}
+
+function drawVaultOverlay() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.84)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawProfileTopLeft();
+
+  const panelW = Math.min(920, W - 56);
+  const panelH = 456;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5 + 14;
+
+  ctx.fillStyle = 'rgba(16, 22, 32, 0.96)';
+  ctx.strokeStyle = 'rgba(56, 217, 169, 0.88)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cabeçalho do Cofre
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px Arial';
+  ctx.fillText('COFRE — MONTAGEM POR PARTES', panelX + 22, panelY + 34);
+
+  // Botão VISUAL PADRÃO
+  const defW = 148;
+  const defH = 34;
+  const defX = panelX + panelW - defW - 166;
+  const defY = panelY + 14;
+  lobbyButtons.defaultBtn = { x: defX, y: defY, w: defW, h: defH };
+
+  ctx.fillStyle = 'rgba(255, 212, 59, 0.18)';
+  ctx.strokeStyle = 'rgba(255, 212, 59, 0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(defX, defY, defW, defH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('VISUAL PADRÃO', defX + defW * 0.5, defY + 21);
+
+  // Botão VOLTAR ao Lobby
+  const backW = 136;
+  const backH = 34;
+  const backX = panelX + panelW - backW - 20;
+  const backY = panelY + 14;
+  lobbyButtons.back = { x: backX, y: backY, w: backW, h: backH };
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(backX, backY, backW, backH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('VOLTAR AO LOBBY', backX + backW * 0.5, backY + 21);
+
+  // Abas de categorias à esquerda dentro do painel
+  lobbyButtons.tabs = [];
+  const tabX = panelX + 20;
+  const tabW = 166;
+  const tabH = 54;
+  const tabStartY = panelY + 62;
+
+  for (let i = 0; i < VAULT_CATEGORIES.length; i++) {
+    const cat = VAULT_CATEGORIES[i];
+    const ty = tabStartY + i * (tabH + 8);
+    const active = vaultState.activeCategory === cat.id;
+
+    lobbyButtons.tabs.push({ x: tabX, y: ty, w: tabW, h: tabH, catId: cat.id });
+
+    ctx.fillStyle = active ? 'rgba(56, 217, 169, 0.24)' : 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = active ? '#38d9a9' : 'rgba(255, 255, 255, 0.2)';
+    ctx.lineWidth = active ? 2 : 1.2;
+    ctx.beginPath();
+    ctx.roundRect(tabX, ty, tabW, tabH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    const curPart = findPart(cat.id, player.loadout[cat.id]);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = active ? '#38d9a9' : '#e2e8f0';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(cat.label, tabX + 10, ty + 20);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11px Arial';
+    ctx.fillText(curPart ? curPart.name : '-', tabX + 10, ty + 39);
+  }
+
+  // Área central: Grade de peças da categoria selecionada
+  const gridX = tabX + tabW + 16;
+  const gridY = panelY + 62;
+  const previewW = 220;
+  const gridW = panelW - (gridX - panelX) - previewW - 34;
+  const gridH = panelH - 82;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(gridX, gridY, gridW, gridH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  lobbyButtons.cards = [];
+  const items = VAULT_PARTS[vaultState.activeCategory] || [];
+  const cols = 2;
+  const gap = 12;
+  const cellW = (gridW - 28 - gap * (cols - 1)) / cols;
+  const cellH = 112;
+
+  for (let i = 0; i < items.length; i++) {
+    const part = items[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const cx = gridX + 14 + col * (cellW + gap);
+    const cy = gridY + 14 + row * (cellH + gap);
+    const equipped = player.loadout[vaultState.activeCategory] === part.id;
+
+    lobbyButtons.cards.push({
+      x: cx,
+      y: cy,
+      w: cellW,
+      h: cellH,
+      category: vaultState.activeCategory,
+      partId: part.id,
+      mode: 'vault'
+    });
+
+    ctx.fillStyle = equipped ? 'rgba(56, 217, 169, 0.18)' : 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = equipped ? '#38d9a9' : 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = equipped ? 2.2 : 1.2;
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, cellW, cellH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    drawPartIconMini(cx + cellW * 0.5, cy + 38, vaultState.activeCategory, part);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(part.name, cx + cellW * 0.5, cy + 74);
+
+    ctx.fillStyle = equipped ? '#38d9a9' : '#94a3b8';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(equipped ? 'EQUIPADA' : 'TOQUE P/ EQUIPAR', cx + cellW * 0.5, cy + 95);
+  }
+
+  // Área direita: Preview em tempo real do personagem montado
+  const prevX = gridX + gridW + 14;
+  const prevY = gridY;
+  const prevH = gridH;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(prevX, prevY, previewW, prevH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 12px Arial';
+  ctx.fillText('PREVIEW EM TEMPO REAL', prevX + previewW * 0.5, prevY + 24);
+
+  drawFrontLobbyCharacter(prevX + previewW * 0.5, prevY + prevH - 28, getEquippedSkin());
+
+  ctx.restore();
+}
+
+function drawStoreOrVaultOverlay(mode) {
+  if (mode === 'vault') {
+    drawVaultOverlay();
+    return;
+  }
+
+  const ids = STORE_SKIN_IDS;
+  lobbyButtons.tabs = [];
+  lobbyButtons.defaultBtn = { x: 0, y: 0, w: 0, h: 0 };
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.82)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawProfileTopLeft();
+
+  const panelW = Math.min(820, W - 80);
+  const panelH = 420;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5 + 10;
+
+  ctx.fillStyle = 'rgba(18, 24, 34, 0.96)';
+  ctx.strokeStyle = 'rgba(255, 212, 59, 0.85)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 22px Arial';
+  ctx.fillText('LOJA — ITENS E APARÊNCIAS', panelX + 24, panelY + 38);
+
+  // Botão VOLTAR ao Lobby
+  const backW = 136;
+  const backH = 38;
+  const backX = panelX + panelW - backW - 20;
+  const backY = panelY + 14;
+  lobbyButtons.back = { x: backX, y: backY, w: backW, h: backH };
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(backX, backY, backW, backH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('VOLTAR AO LOBBY', backX + backW * 0.5, backY + 24);
+
+  // Cards das skins na Loja
+  lobbyButtons.cards = [];
+  const gap = 18;
+  const cardW = (panelW - 48 - gap * (ids.length - 1)) / ids.length;
+  const cardH = 310;
+  const cardY = panelY + 76;
+
+  for (let i = 0; i < ids.length; i++) {
+    const skin = SKINS[ids[i]];
+    if (!skin) continue;
+    const cx = panelX + 24 + i * (cardW + gap);
+    const isEquipped = player.equippedSkinId === skin.id;
+
+    ctx.fillStyle = isEquipped ? 'rgba(56, 217, 169, 0.14)' : 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = isEquipped ? '#38d9a9' : 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = isEquipped ? 2.5 : 1.5;
+    ctx.beginPath();
+    ctx.roundRect(cx, cardY, cardW, cardH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    drawSkinPreviewMini(cx + cardW * 0.5, cardY + 108, skin);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 15px Arial';
+    ctx.fillText(skin.name, cx + cardW * 0.5, cardY + 168);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(skin.priceLabel, cx + cardW * 0.5, cardY + 190);
+
+    const actionW = Math.min(165, cardW - 28);
+    const actionH = 38;
+    const actionX = cx + cardW * 0.5 - actionW * 0.5;
+    const actionY = cardY + cardH - 58;
+
+    lobbyButtons.cards.push({
+      x: actionX,
+      y: actionY,
+      w: actionW,
+      h: actionH,
+      skinId: skin.id,
+      mode: 'store'
+    });
+
+    ctx.fillStyle = isEquipped ? '#2b8a3e' : '#e67700';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(actionX, actionY, actionW, actionH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px Arial';
+    const btnLabel = isEquipped ? 'EQUIPADA' : 'EQUIPAR NA LOJA';
+    ctx.fillText(btnLabel, actionX + actionW * 0.5, actionY + 24);
+  }
+
+  ctx.restore();
+}
+
+// ==================== MIRA LIVRE E BOTÃO ANALÓGICO DE TIRO ====================
+function drawAimReticle() {
+  if (!player.m1014Equipped || !fireStick.active || roundSystem.phase !== 'combat') return;
+
+  const spreadRadius = Math.max(12, Math.min(42, 12 + m1014Combat.spread * 125));
+  ctx.save();
+  ctx.translate(m1014Combat.aimX, m1014Combat.aimY);
+
+  // Círculo externo da mira (destaque ao grudar no corpo ou na cabeça do inimigo)
+  ctx.strokeStyle = m1014Combat.reloading
+    ? 'rgba(255, 200, 90, 0.8)'
+    : (m1014Combat.snappedTarget ? 'rgba(255, 75, 75, 0.96)' : 'rgba(255, 255, 255, 0.88)');
+  ctx.lineWidth = m1014Combat.snappedTarget ? 2.6 : 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, spreadRadius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Ponto central da mira
+  ctx.fillStyle = m1014Combat.reloading ? '#ffc85a' : '#ff4d4d';
+  ctx.beginPath();
+  ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawFireStick() {
+  if (!player.m1014Equipped || !isMobileControlsEnabled()) return;
+
+  ctx.save();
+  // Base externa do analógico de tiro
+  ctx.fillStyle = 'rgba(20, 24, 32, 0.36)';
+  ctx.strokeStyle = fireStick.active ? 'rgba(255, 195, 75, 0.72)' : 'rgba(255, 255, 255, 0.36)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(fireStick.baseX, fireStick.baseY, fireStick.outerR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Knob móvel com ícone de bala/impacto inspirado na referência
+  ctx.translate(fireStick.knobX, fireStick.knobY);
+  ctx.fillStyle = fireStick.active ? 'rgba(255, 185, 55, 0.62)' : 'rgba(235, 240, 248, 0.38)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, fireStick.knobR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Ícone de projétil/impacto dentro do knob
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-6, 5);
+  ctx.lineTo(4, -5);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(6, -7, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ==================== HUD DE ROUND E CONTAGEM ====================
+function drawRoundHUD() {
+  const totalSec = Math.max(0, Math.ceil(roundSystem.roundTimeLeft));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  const timeText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  ctx.save();
+  // Painel superior central com Round, Placar de Rounds e Tempo restante (limite de 5 min)
+  const boxW = 240;
+  const boxH = 66;
+  const boxX = W * 0.5 - boxW * 0.5;
+  const boxY = 14;
+
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.62)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText(`ROUND ${roundSystem.roundNumber}   |   VOCÊ ${roundSystem.playerRoundScore} x ${roundSystem.enemyRoundScore} INIMIGO`, W * 0.5, boxY + 18);
+
+  ctx.fillStyle = totalSec <= 30 ? '#ff6b6b' : '#ffd166';
+  ctx.font = 'bold 18px Arial';
+  ctx.fillText(timeText, W * 0.5, boxY + 42);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 10px Arial';
+  ctx.fillText(`PLACAR DE ROUNDS (ALVO ${roundSystem.winsToWinMatch})`, W * 0.5, boxY + 58);
+
+  // Botões SAIR e CONFIG no topo à esquerda/abaixo da barra de vida para retornar ao Lobby sem quebrar o jogo
+  const hpW = 160;
+  const hpH = 12;
+
+  // Jogador (topo esquerdo)
+  const pHpRatio = Math.max(0, Math.min(1, player.hp / player.maxHp));
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.58)';
+  ctx.beginPath();
+  ctx.roundRect(22, 18, hpW, hpH, 5);
+  ctx.fill();
+  ctx.fillStyle = '#38d9a9';
+  ctx.beginPath();
+  ctx.roundRect(22, 18, hpW * pHpRatio, hpH, 5);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.strokeRect(22, 18, hpW, hpH);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'left';
+  ctx.fillText(`VOCÊ: ${Math.ceil(player.hp)}/${player.maxHp}  |  🪙 ${walletSystem.coins}`, 22, 43);
+
+  const exitW = 72;
+  const exitH = 26;
+  const exitX = 22;
+  const exitY = 50;
+  exitMatchBtnRect = { x: exitX, y: exitY, w: exitW, h: exitH };
+
+  ctx.fillStyle = 'rgba(224, 49, 49, 0.85)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(exitX, exitY, exitW, exitH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('SAIR', exitX + exitW * 0.5, exitY + 17);
+
+  const cfgW = 76;
+  const cfgH = 26;
+  const cfgX = exitX + exitW + 8;
+  const cfgY = 50;
+  matchSettingsBtnRect = { x: cfgX, y: cfgY, w: cfgW, h: cfgH };
+
+  ctx.fillStyle = 'rgba(15, 20, 28, 0.78)';
+  ctx.strokeStyle = 'rgba(116, 143, 252, 0.75)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(cfgX, cfgY, cfgW, cfgH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('CONTROLES', cfgX + cfgW * 0.5, cfgY + 17);
+
+  // Contagem regressiva de 5 segundos na preparação do round
+  if (roundSystem.phase === 'prep') {
+    const prepNum = Math.max(1, Math.ceil(roundSystem.prepTimer));
+    ctx.fillStyle = 'rgba(15, 18, 24, 0.65)';
+    ctx.beginPath();
+    ctx.roundRect(W * 0.5 - 150, H * 0.28, 300, 74, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 85, 95, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff858d';
+    ctx.font = 'bold 13px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('PREPARAÇÃO DO ROUND', W * 0.5, H * 0.28 + 24);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px Arial';
+    ctx.fillText(`${prepNum}`, W * 0.5, H * 0.28 + 58);
+  } else if (roundSystem.phase === 'round_end' && roundSystem.endReason === 'timeout') {
+    ctx.fillStyle = 'rgba(15, 18, 24, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(W * 0.5 - 195, H * 0.29, 390, 68, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 95, 95, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff7b7b';
+    ctx.font = 'bold 18px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('TEMPO ESGOTADO (5:00) — AMBOS ELIMINADOS', W * 0.5, H * 0.29 + 28);
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.font = 'bold 13px Arial';
+    ctx.fillText(`Encerrando Round ${roundSystem.roundNumber}...`, W * 0.5, H * 0.29 + 51);
+  }
+
+  ctx.restore();
+}
+
+function drawMatchEndOverlay() {
+  if (roundSystem.phase !== 'match_end' || !roundSystem.matchWinner) return;
+
+  const isBooyah = roundSystem.matchWinner === 'player';
+  const bannerText = isBooyah ? 'BOOYAH' : 'DERROTA';
+  const accentColor = isBooyah ? '#ffd43b' : '#ff4d4d';
+  const borderColor = isBooyah ? 'rgba(255, 212, 59, 0.9)' : 'rgba(255, 77, 77, 0.9)';
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(9, 13, 20, 0.78)';
+  ctx.fillRect(0, 0, W, H);
+
+  const panelW = 440;
+  const panelH = 240;
+  const panelX = W * 0.5 - panelW * 0.5;
+  const panelY = H * 0.5 - panelH * 0.5;
+
+  ctx.fillStyle = 'rgba(18, 24, 34, 0.94)';
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = accentColor;
+  ctx.font = 'bold 46px Arial';
+  ctx.fillText(bannerText, W * 0.5, panelY + 70);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 16px Arial';
+  ctx.fillText(`PLACAR FINAL: VOCÊ ${roundSystem.playerRoundScore} x ${roundSystem.enemyRoundScore} INIMIGO`, W * 0.5, panelY + 108);
+
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 13px Arial';
+  ctx.fillText(isBooyah ? 'RECOMPENSA: +100 MOEDAS  •  SALDO: ' + walletSystem.coins : 'SALDO ATUAL: ' + walletSystem.coins + ' MOEDAS', W * 0.5, panelY + 132);
+
+  const btnW = 220;
+  const btnH = 48;
+  const btnX = W * 0.5 - btnW * 0.5;
+  const btnY = panelY + 152;
+  restartMatchBtnRect = { x: btnX, y: btnY, w: btnW, h: btnH };
+
+  ctx.fillStyle = isBooyah ? '#f59f00' : '#e03131';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(btnX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 16px Arial';
+  ctx.fillText('JOGAR NOVAMENTE', W * 0.5, btnY + 30);
+
+  ctx.restore();
+}
+
+// ==================== HUD E CONTROLES (LAYOUT REFERÊNCIA FREE FIRE) ====================
+function drawHUD() {
+  drawRoundHUD();
+
+  // 1. HUD DE ARMAS NO CANTO SUPERIOR DIREITO (Referência da imagem 2)
+  const hudW = 245;
+  const hudH = 88;
+  const hudX = W - hudW - 22;
+  const hudY = 18;
+
+  // Caixa superior principal (Arma equipada + símbolo infinito)
+  ctx.save();
+  ctx.fillStyle = player.m1014Equipped ? 'rgba(215, 222, 232, 0.24)' : 'rgba(215, 222, 232, 0.16)';
+  ctx.strokeStyle = player.m1014Equipped ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 1.5;
+
+  // Slot principal superior
+  ctx.beginPath();
+  ctx.roundRect(hudX, hudY, hudW, 50, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Símbolo de infinito "∞" à esquerda do slot principal (igual à screenshot)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.lineWidth = 2.4;
+  const infX = hudX + 24;
+  const infY = hudY + 25;
+  ctx.beginPath();
+  ctx.moveTo(infX, infY);
+  ctx.bezierCurveTo(infX - 9, infY - 9, infX - 16, infY + 9, infX, infY);
+  ctx.bezierCurveTo(infX + 9, infY - 9, infX + 16, infY + 9, infX, infY);
+  ctx.stroke();
+
+  // Conteúdo do slot principal (PUNHO no início, ou M1014 quando equipada)
+  if (player.weaponSlots[0].name === 'M1014') {
+    drawM1014(hudX + hudW * 0.58, hudY + 26, 1.32, -0.04);
+  } else {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.font = 'bold 12px Arial';
+    ctx.textAlign = 'right';
+    ctx.fillText('PUNHO', hudX + hudW - 14, hudY + 29);
+  }
+
+  // Dois sub-slots inferiores divididos ao meio (idêntico ao layout do Free Fire)
+  const subY = hudY + 52;
+  const subW = (hudW - 4) / 2;
+  const subH = 34;
+
+  // Sub-slot inferior esquerdo (começa com a M1014 não equipada)
+  ctx.fillStyle = 'rgba(215, 222, 232, 0.14)';
+  ctx.beginPath();
+  ctx.roundRect(hudX, subY, subW, subH, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (player.weaponSlots[1].name === 'M1014') {
+    drawM1014(hudX + subW * 0.5, subY + subH * 0.54, 0.88, -0.04);
+    m1014HudRect = { x: hudX, y: subY, w: subW, h: subH };
+  } else {
+    m1014HudRect = { x: hudX, y: hudY, w: hudW, h: 50 };
+  }
+
+  // Sub-slot inferior direito (começa vazio/secundário; recebe o PUNHO quando M1014 vai ao principal)
+  const rightSubX = hudX + subW + 4;
+  rightSubSlotRect = { x: rightSubX, y: subY, w: subW, h: subH };
+  ctx.beginPath();
+  ctx.roundRect(rightSubX, subY, subW, subH, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  if (player.weaponSlots[2].name === 'PUNHO') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.font = 'bold 10px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('PUNHO', rightSubX + subW / 2, subY + 21);
+  }
+  ctx.restore();
+
+  if (isMobileControlsEnabled()) {
+    // 2. ANALÓGICO ESQUERDO (Referência da imagem 2)
+    ctx.save();
+    ctx.fillStyle = 'rgba(220, 225, 235, 0.16)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(joystick.baseX, joystick.baseY, joystick.outerR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(joystick.baseX, joystick.baseY, joystick.outerR * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = joystick.active ? 'rgba(255, 255, 255, 0.55)' : 'rgba(235, 240, 248, 0.38)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(joystick.knobX, joystick.knobY, joystick.knobR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. BOTÃO DE PULAR NA METADE SUPERIOR/DIREITA (Silhueta de pulo da imagem 2)
+    ctx.save();
+    ctx.translate(jumpBtn.x, jumpBtn.y);
+
+    ctx.fillStyle = jumpBtn.pressed ? 'rgba(255, 255, 255, 0.34)' : 'rgba(20, 24, 30, 0.32)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, jumpBtn.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    ctx.arc(-2, -22, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-7, -14);
+    ctx.lineTo(3, -12);
+    ctx.lineTo(1, 5);
+    ctx.lineTo(-9, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, 2);
+    ctx.lineTo(14, 0);
+    ctx.lineTo(11, 16);
+    ctx.lineTo(5, 16);
+    ctx.lineTo(7, 6);
+    ctx.lineTo(-2, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-7, 3);
+    ctx.lineTo(-14, 15);
+    ctx.lineTo(-7, 25);
+    ctx.lineTo(-2, 22);
+    ctx.lineTo(-7, 14);
+    ctx.lineTo(-3, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(2, -11);
+    ctx.lineTo(14, -4);
+    ctx.lineTo(12, 0);
+    ctx.lineTo(0, -6);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // 4. BOTÃO ANALÓGICO DE TIRO E MIRA LIVRE
+  drawFireStick();
+  drawAimReticle();
+}
+
+// ==================== FÍSICA E LOOP PRINCIPAL ====================
+function triggerJump() {
+  if (lobbySystem.screen !== 'match' || settingsState.open) return;
+  if (roundSystem.phase === 'round_end' || roundSystem.phase === 'match_end' || !player.alive) return;
+  if (player.onGround) {
+    player.vy = player.jumpForce;
+    player.onGround = false;
+  }
+}
+
+function updateM1014Combat(dt) {
+  if (m1014Combat.fireCooldown > 0) {
+    m1014Combat.fireCooldown = Math.max(0, m1014Combat.fireCooldown - dt);
+  }
+  if (m1014Combat.muzzleFlashTimer > 0) {
+    m1014Combat.muzzleFlashTimer = Math.max(0, m1014Combat.muzzleFlashTimer - dt);
+  }
+
+  // Recarga do pente de 7 balas com pentes infinitos
+  if (m1014Combat.reloading) {
+    m1014Combat.reloadTimer += dt;
+    if (m1014Combat.reloadTimer >= m1014Combat.reloadDuration) {
+      m1014Combat.reloading = false;
+      m1014Combat.reloadTimer = 0;
+      m1014Combat.ammo = m1014Combat.magSize;
+    }
+  }
+
+  const canUseM1014 = player.m1014Equipped && player.m1014DrawProgress >= 1 && roundSystem.phase === 'combat' && player.alive;
+
+  // Rotaciona o personagem para a direção da mira ao arrastar o botão analógico de tiro
+  if (player.m1014Equipped && player.m1014DrawProgress >= 1 && roundSystem.phase !== 'round_end' && roundSystem.phase !== 'match_end' && player.alive && fireStick.active && fireStick.magnitude > 0.12) {
+    if (Math.abs(fireStick.dirX) > 0.14) {
+      const desiredFacing = fireStick.dirX >= 0 ? 1 : -1;
+      if (desiredFacing !== player.facing) {
+        player.facing = desiredFacing;
+      }
+    }
+  }
+
+  const originScreenX = (player.x - camera.x) + player.facing * 24;
+  const originScreenY = player.y - 108;
+  m1014Combat.snappedTarget = null;
+
+  // Atualiza direção e posição da mira (grudando firmemente no corpo ou na cabeça do inimigo)
+  if (canUseM1014 && fireStick.active) {
+    if (fireStick.magnitude > 0.12) {
+      const worldDx = fireStick.dirX * player.facing;
+      const clampedAngle = Math.max(-0.85, Math.min(0.65, Math.atan2(fireStick.dirY, Math.max(0.22, Math.abs(worldDx)))));
+      m1014Combat.aimAngle = clampedAngle;
+    } else {
+      m1014Combat.aimAngle = 0;
+    }
+
+    const distToEnemy = Math.hypot(enemy.x - player.x, enemy.y - player.y);
+    const draggingUpForHead = fireStick.active && fireStick.dirY < -0.22 && fireStick.magnitude > 0.18;
+
+    if (enemy.alive && distToEnemy <= m1014Combat.maxAimRange * 1.15) {
+      const enemyScreenX = enemy.x - camera.x;
+      const enemyHeadY = enemy.y - 134;
+      const enemyBodyY = enemy.y - 84;
+      const enemyTargetY = draggingUpForHead ? enemyHeadY : enemyBodyY;
+      const dxScreen = enemyScreenX - originScreenX;
+      const dyScreen = enemyTargetY - originScreenY;
+      const distScreen = Math.hypot(dxScreen, dyScreen);
+
+      const enemyInFrontOrClose = (dxScreen * player.facing) >= -45 || distToEnemy <= 190;
+      if (distScreen > 1 && distScreen <= m1014Combat.maxAimRange * 1.15 && enemyInFrontOrClose) {
+        const toTargetAngle = Math.atan2(dyScreen, Math.max(18, Math.abs(dxScreen)));
+        m1014Combat.aimAngle = Math.max(-1.05, Math.min(0.85, toTargetAngle));
+        m1014Combat.aimX = enemyScreenX;
+        m1014Combat.aimY = enemyTargetY;
+        m1014Combat.snappedTarget = draggingUpForHead ? 'head' : 'body';
+      }
+    }
+
+    if (!m1014Combat.snappedTarget) {
+      const reachFactor = Math.max(0.35, fireStick.magnitude);
+      const dist = m1014Combat.maxAimRange * reachFactor;
+      m1014Combat.aimX = originScreenX + Math.cos(m1014Combat.aimAngle) * player.facing * dist;
+      m1014Combat.aimY = originScreenY + Math.sin(m1014Combat.aimAngle) * dist;
+    }
+  } else {
+    m1014Combat.aimAngle = 0;
+    const dist = m1014Combat.maxAimRange * 0.65;
+    m1014Combat.aimX = originScreenX + Math.cos(m1014Combat.aimAngle) * player.facing * dist;
+    m1014Combat.aimY = originScreenY + Math.sin(m1014Combat.aimAngle) * dist;
+  }
+
+  // Disparo contínuo ao segurar o botão analógico de tiro (múltiplos pellets por disparo)
+  const wantsToFire = canUseM1014 && fireStick.active && !m1014Combat.reloading;
+  if (wantsToFire && m1014Combat.fireCooldown <= 0 && m1014Combat.ammo > 0) {
+    m1014Combat.ammo -= 1;
+    m1014Combat.fireCooldown = m1014Combat.fireInterval;
+    m1014Combat.muzzleFlashTimer = 0.08;
+
+    const jitter = (Math.random() * 2 - 1) * m1014Combat.spread;
+    m1014Combat.lastShotAngle = m1014Combat.aimAngle + jitter;
+
+    const muzzleWorldX = player.x + player.facing * 44;
+    const muzzleWorldY = player.y - 108;
+    const worldShotAngle = player.facing === 1 ? m1014Combat.lastShotAngle : (Math.PI - m1014Combat.lastShotAngle);
+    spawnPelletVolley(muzzleWorldX, muzzleWorldY, worldShotAngle, m1014Combat.spread, 6, m1014Combat.maxAimRange, true);
+
+    // Verifica acerto no inimigo e aplica dano dividido por bagos (amarelo no corpo, vermelho na cabeça)
+    if (enemy.alive) {
+      const distToEnemy = Math.hypot(enemy.x - player.x, enemy.y - player.y);
+      const isHeadHit = m1014Combat.snappedTarget === 'head' || (fireStick.dirY < -0.22 && fireStick.magnitude > 0.18);
+      const aimWorldX = m1014Combat.aimX + camera.x;
+      const aimWorldY = m1014Combat.aimY;
+      const hitEnemyBox =
+        m1014Combat.snappedTarget !== null ||
+        (Math.abs(aimWorldX - enemy.x) <= 36 && aimWorldY >= enemy.y - 155 && aimWorldY <= enemy.y - 10);
+
+      if (distToEnemy <= m1014Combat.maxAimRange * 1.15 && hitEnemyBox) {
+        const hitChance = Math.max(0.45, 1 - m1014Combat.spread * 1.6);
+        if (Math.random() <= hitChance) {
+          const dmg = isHeadHit ? 48 : 24;
+          const pelletHitsCount = Math.max(2, Math.min(6, Math.round(6 - m1014Combat.spread * 12)));
+          const pelletDamages = splitTotalDamageIntoPellets(dmg, pelletHitsCount);
+          const popupBaseY = isHeadHit ? enemy.y - 152 : enemy.y - 98;
+          for (let partDmg of pelletDamages) {
+            spawnPlayerDamagePopup(partDmg, isHeadHit, enemy.x, popupBaseY);
+          }
+          enemy.hp = Math.max(0, enemy.hp - dmg);
+          if (enemy.hp <= 0) {
+            enemy.alive = false;
+            if (!roundSystem.roundPointAwarded) {
+              roundSystem.playerRoundScore += 1;
+              roundSystem.roundPointAwarded = true;
+              awardCoins(25, `ROUND ${roundSystem.roundNumber}`);
+            }
+            if (!checkMatchWinner()) {
+              roundSystem.phase = 'round_end';
+              roundSystem.endReason = 'ko';
+              roundSystem.roundEndTimer = 0;
+            }
+          }
+        }
+      }
+    }
+
+    // Aumenta progressivamente o espalhamento durante fogo contínuo
+    m1014Combat.spread = Math.min(
+      m1014Combat.maxSpread,
+      m1014Combat.spread + m1014Combat.spreadPerShot
+    );
+
+    // Ao zerar as 7 balas, inicia recarga e volta a ter 7 balas automaticamente
+    if (m1014Combat.ammo <= 0) {
+      m1014Combat.reloading = true;
+      m1014Combat.reloadTimer = 0;
+    }
+  } else if (!wantsToFire) {
+    // Recupera a dispersão quando não está disparando continuamente
+    m1014Combat.spread = Math.max(
+      m1014Combat.minSpread,
+      m1014Combat.spread - m1014Combat.spreadRecoveryRate * dt
+    );
+  }
+}
+
+function updateEnemy(dt) {
+  if (enemy.m1014DrawProgress > 0 && enemy.m1014DrawProgress < 1) {
+    enemy.m1014DrawProgress = Math.min(1, enemy.m1014DrawProgress + 0.042);
+  }
+  if (enemyCombat.fireCooldown > 0) {
+    enemyCombat.fireCooldown = Math.max(0, enemyCombat.fireCooldown - dt);
+  }
+  if (enemyCombat.muzzleFlashTimer > 0) {
+    enemyCombat.muzzleFlashTimer = Math.max(0, enemyCombat.muzzleFlashTimer - dt);
+  }
+
+  if (enemyCombat.reloading) {
+    enemyCombat.reloadTimer += dt;
+    if (enemyCombat.reloadTimer >= enemyCombat.reloadDuration) {
+      enemyCombat.reloading = false;
+      enemyCombat.reloadTimer = 0;
+      enemyCombat.ammo = enemyCombat.magSize;
+    }
+  }
+
+  if (!enemy.alive || roundSystem.phase === 'round_end' || roundSystem.phase === 'match_end') {
+    enemy.vx *= 0.78;
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+    return;
+  }
+
+  const dxToPlayer = player.x - enemy.x;
+  const distToPlayer = Math.hypot(dxToPlayer, player.y - enemy.y);
+
+  // Evento meio raro de "surto": segurar disparo tentando acertar repetidamente a cabeça
+  if (roundSystem.phase === 'combat' && player.alive) {
+    if (enemy.aiSurgeActive) {
+      enemy.aiSurgeTimer = Math.max(0, enemy.aiSurgeTimer - dt);
+      enemy.aiAimHead = true;
+      if (!enemyCombat.reloading) {
+        enemy.aiBurstMode = true;
+        enemy.aiBurstTimer = Math.max(enemy.aiBurstTimer, 0.25);
+      }
+      if (enemy.aiSurgeTimer === 0) {
+        enemy.aiSurgeActive = false;
+        enemy.aiBurstMode = false;
+        enemy.aiBurstTimer = 0;
+        enemy.aiAimHead = false;
+      }
+    } else {
+      enemy.aiSurgeRollTimer -= dt;
+      if (enemy.aiSurgeRollTimer <= 0) {
+        enemy.aiSurgeRollTimer = 1.6 + Math.random() * 1.4;
+        if (Math.random() < 0.12) {
+          enemy.aiSurgeActive = true;
+          enemy.aiSurgeTimer = 2.1 + Math.random() * 1.1;
+          enemy.aiAimHead = true;
+          enemy.aiBurstMode = true;
+          enemy.aiBurstTimer = enemy.aiSurgeTimer;
+        }
+      }
+    }
+  } else {
+    enemy.aiSurgeActive = false;
+    enemy.aiSurgeTimer = 0;
+  }
+
+  enemy.aiDecisionTimer -= dt;
+  if (enemy.aiDecisionTimer <= 0) {
+    enemy.aiDecisionTimer = 0.45 + Math.random() * 0.65;
+
+    if (roundSystem.phase === 'prep') {
+      // Durante a preparação, o inimigo se move apenas dentro da barreira vertical direita
+      enemy.aiMoveDir = Math.random() < 0.5 ? -1 : 1;
+      enemy.aiBurstMode = false;
+      enemy.aiBurstTimer = 0;
+    } else {
+      // Alterna movimentação dinâmica para lá e para cá, aproximação e mudança de direção
+      const roll = Math.random();
+      if (distToPlayer > 520) {
+        enemy.aiMoveDir = dxToPlayer > 0 ? 1 : -1;
+      } else if (distToPlayer < 150) {
+        enemy.aiMoveDir = dxToPlayer > 0 ? -1 : 1;
+      } else if (roll < 0.45) {
+        enemy.aiMoveDir = dxToPlayer > 0 ? 1 : -1;
+      } else if (roll < 0.82) {
+        enemy.aiMoveDir = dxToPlayer > 0 ? -1 : 1;
+      } else {
+        enemy.aiMoveDir = 0;
+      }
+
+      // Pulo ocasional para dificultar mira e atravessar espaço
+      if (enemy.onGround && Math.random() < 0.34) {
+        enemy.vy = enemy.jumpForce;
+        enemy.onGround = false;
+      }
+
+      // Alterna entre rajada contínua e tiros isolados, e decide se mira na cabeça
+      enemy.aiBurstMode = enemy.aiSurgeActive ? true : (Math.random() < 0.55);
+      enemy.aiBurstTimer = enemy.aiSurgeActive ? enemy.aiSurgeTimer : (enemy.aiBurstMode ? (0.65 + Math.random() * 0.75) : 0);
+      enemy.aiAimHead = enemy.aiSurgeActive ? true : (Math.random() < 0.45);
+    }
+  }
+
+  if (enemy.aiBurstTimer > 0) {
+    enemy.aiBurstTimer = Math.max(0, enemy.aiBurstTimer - dt);
+    if (enemy.aiBurstTimer === 0 && !enemy.aiSurgeActive) {
+      enemy.aiBurstMode = false;
+    }
+  }
+
+  if (Math.abs(enemy.aiMoveDir) > 0.1) {
+    const movingBackwardInAir = !enemy.onGround && (enemy.aiMoveDir * enemy.facing < 0);
+    enemy.vx = enemy.aiMoveDir * enemy.maxRunSpeed;
+    if (!movingBackwardInAir) {
+      enemy.facing = enemy.aiMoveDir > 0 ? 1 : -1;
+    }
+    if (enemy.onGround) {
+      enemy.runPhase += 0.15 + Math.abs(enemy.aiMoveDir) * 0.13;
+    }
+  } else {
+    enemy.vx *= 0.78;
+    if (Math.abs(enemy.vx) < 0.15) enemy.vx = 0;
+    enemy.idlePhase += 0.05;
+  }
+
+  enemy.x += enemy.vx;
+
+  // Contenção na barreira vertical direita durante os 5 segundos iniciais
+  if (roundSystem.phase === 'prep') {
+    const minX = roundSystem.rightSpawnX - roundSystem.rightBarrierWidth * 0.5 + 22;
+    const maxX = roundSystem.rightSpawnX + roundSystem.rightBarrierWidth * 0.5 - 22;
+    if (enemy.x < minX) {
+      enemy.x = minX;
+      enemy.vx = 0;
+      enemy.aiMoveDir = 1;
+    } else if (enemy.x > maxX) {
+      enemy.x = maxX;
+      enemy.vx = 0;
+      enemy.aiMoveDir = -1;
+    }
+  }
+
+  const wasInAir = !enemy.onGround;
+  enemy.vy += WORLD.gravity;
+  enemy.y += enemy.vy;
+
+  if (enemy.y >= WORLD.groundY) {
+    enemy.y = WORLD.groundY;
+    enemy.vy = 0;
+    enemy.onGround = true;
+    if (wasInAir) {
+      enemy.landSquash = 1.0;
+    }
+  }
+
+  if (enemy.landSquash > 0) {
+    enemy.landSquash = Math.max(0, enemy.landSquash - 0.12);
+  }
+
+  if (roundSystem.phase !== 'combat' || !player.alive) {
+    enemyCombat.aimAngle = 0;
+    enemy.aiBurstMode = false;
+    enemy.aiSurgeActive = false;
+    return;
+  }
+
+  const effectiveRange = enemy.aiSurgeActive ? 540 : 440;
+  const inRange = distToPlayer <= effectiveRange;
+  if (inRange) {
+    enemy.facing = dxToPlayer >= 0 ? 1 : -1;
+    const aimingHeadNow = enemy.aiSurgeActive ? true : enemy.aiAimHead;
+    const targetY = aimingHeadNow ? (player.y - 134) : (player.y - 84);
+    const originX = enemy.x + enemy.facing * 24;
+    const originY = enemy.y - 108;
+    enemyCombat.aimAngle = Math.max(-0.9, Math.min(0.7, Math.atan2(targetY - originY, Math.max(12, Math.abs(player.x - originX)))));
+  } else {
+    enemyCombat.aimAngle = 0;
+    enemy.aiBurstMode = false;
+  }
+
+  const holdingFire = enemy.aiSurgeActive || enemy.aiBurstMode;
+  const shouldFire = enemy.m1014Equipped && enemy.m1014DrawProgress >= 1 && inRange && !enemyCombat.reloading && (holdingFire || enemyCombat.fireCooldown <= 0);
+  if (shouldFire && enemyCombat.fireCooldown <= 0 && enemyCombat.ammo > 0) {
+    enemyCombat.ammo -= 1;
+    enemyCombat.fireCooldown = enemy.aiSurgeActive
+      ? (enemyCombat.fireInterval * 0.78)
+      : (enemy.aiBurstMode ? enemyCombat.fireInterval : (enemyCombat.fireInterval * 1.9));
+    enemyCombat.muzzleFlashTimer = 0.08;
+
+    const jitter = (Math.random() * 2 - 1) * enemyCombat.spread;
+    enemyCombat.lastShotAngle = enemyCombat.aimAngle + jitter;
+
+    const enemyMuzzleX = enemy.x + enemy.facing * 44;
+    const enemyMuzzleY = enemy.y - 108;
+    const enemyWorldAngle = enemy.facing === 1 ? enemyCombat.lastShotAngle : (Math.PI - enemyCombat.lastShotAngle);
+    spawnPelletVolley(enemyMuzzleX, enemyMuzzleY, enemyWorldAngle, enemyCombat.spread, 6, effectiveRange, false);
+
+    // Desconta vida do jogador ao acertar (sem exibir número de dano do inimigo)
+    if (player.alive) {
+      const aimingHeadNow = enemy.aiSurgeActive ? true : enemy.aiAimHead;
+      const hitChance = enemy.aiSurgeActive
+        ? Math.max(0.45, 0.85 - enemyCombat.spread * 1.2)
+        : Math.max(0.28, 0.72 - enemyCombat.spread * 1.8);
+      if (Math.random() <= hitChance) {
+        const enemyDmg = aimingHeadNow ? 28 : 14;
+        player.hp = Math.max(0, player.hp - enemyDmg);
+        if (player.hp <= 0) {
+          player.alive = false;
+          if (!roundSystem.roundPointAwarded) {
+            roundSystem.enemyRoundScore += 1;
+            roundSystem.roundPointAwarded = true;
+          }
+          if (!checkMatchWinner()) {
+            roundSystem.phase = 'round_end';
+            roundSystem.endReason = 'ko';
+            roundSystem.roundEndTimer = 0;
+          }
+        }
+      }
+    }
+
+    if (holdingFire) {
+      enemyCombat.spread = Math.min(enemyCombat.maxSpread, enemyCombat.spread + enemyCombat.spreadPerShot);
+    } else {
+      enemyCombat.spread = Math.max(enemyCombat.minSpread, enemyCombat.spread * 0.65);
+    }
+
+    if (enemyCombat.ammo <= 0) {
+      enemyCombat.reloading = true;
+      enemyCombat.reloadTimer = 0;
+      enemy.aiBurstMode = false;
+    }
+  } else if (!holdingFire) {
+    enemyCombat.spread = Math.max(enemyCombat.minSpread, enemyCombat.spread - enemyCombat.spreadRecoveryRate * dt);
+  }
+}
+
+function updateRoundSystem(dt) {
+  if (roundSystem.phase === 'match_end') return;
+
+  if (roundSystem.phase === 'prep') {
+    roundSystem.prepTimer = Math.max(0, roundSystem.prepTimer - dt);
+    if (roundSystem.prepTimer <= 0) {
+      roundSystem.phase = 'combat';
+    }
+  } else if (roundSystem.phase === 'combat') {
+    roundSystem.roundTimeLeft = Math.max(0, roundSystem.roundTimeLeft - dt);
+    if (roundSystem.roundTimeLeft <= 0) {
+      // Limite de 5 minutos esgotado: ambos morrem e ninguém ganha ponto neste round
+      player.hp = 0;
+      enemy.hp = 0;
+      player.alive = false;
+      enemy.alive = false;
+      roundSystem.roundPointAwarded = true;
+      roundSystem.phase = 'round_end';
+      roundSystem.endReason = 'timeout';
+      roundSystem.roundEndTimer = 0;
+    }
+  } else if (roundSystem.phase === 'round_end') {
+    roundSystem.roundEndTimer += dt;
+    if (roundSystem.roundEndTimer >= roundSystem.roundEndDuration) {
+      startRound(roundSystem.roundNumber + 1);
+    }
+  }
+}
+
+function updateLobby(dt) {
+  lobbySystem.lobbyIdlePhase += 0.05;
+  if (lobbySystem.statusTimer > 0) {
+    lobbySystem.statusTimer = Math.max(0, lobbySystem.statusTimer - dt);
+  }
+
+  if (lobbySystem.armGestureActive) {
+    lobbySystem.armGestureProgress += dt * 1.45;
+    if (lobbySystem.armGestureProgress >= 1) {
+      lobbySystem.armGestureActive = false;
+      lobbySystem.armGestureProgress = 0;
+    }
+  } else {
+    lobbySystem.armGestureTimer -= dt;
+    if (lobbySystem.armGestureTimer <= 0) {
+      lobbySystem.armGestureTimer = 3.2 + Math.random() * 2.6;
+      lobbySystem.armGestureActive = true;
+      lobbySystem.armGestureProgress = 0;
+    }
+  }
+}
+
+function update() {
+  const dt = 0.016;
+  WORLD.time += dt;
+  updateUIPositions();
+
+  if (lobbySystem.screen !== 'match') {
+    camera.x = 0;
+    updateLobby(dt);
+    return;
+  }
+
+  if (settingsState.open) {
+    return;
+  }
+
+  updateRoundSystem(dt);
+  updateDamagePopups(dt);
+  updatePelletTracers(dt);
+
+  // Avança a animação de puxada da M1014 tanto no chão quanto no ar
+  if (player.m1014DrawProgress > 0 && player.m1014DrawProgress < 1) {
+    player.m1014DrawProgress = Math.min(1, player.m1014DrawProgress + 0.042);
+  }
+
+  // Direção horizontal combinando analógico touch (quando mobile) + teclado
+  let moveInput = (roundSystem.phase === 'round_end' || roundSystem.phase === 'match_end')
+    ? 0
+    : (isMobileControlsEnabled() ? joystick.valueX : 0);
+  if (roundSystem.phase !== 'round_end' && roundSystem.phase !== 'match_end') {
+    if (keys.left) moveInput = -1;
+    if (keys.right) moveInput = 1;
+  }
+
+  if (Math.abs(moveInput) > 0.12 && player.alive) {
+    const movingBackwardInAir = !player.onGround && (moveInput * player.facing < 0);
+    player.vx = moveInput * player.maxRunSpeed;
+    if (!movingBackwardInAir) {
+      player.facing = moveInput > 0 ? 1 : -1;
+    }
+    if (player.onGround) {
+      // Velocidade do ciclo de corrida proporcional à inclinação do analógico
+      player.runPhase += 0.16 + Math.abs(moveInput) * 0.14;
+    }
+  } else {
+    player.vx *= 0.78;
+    if (Math.abs(player.vx) < 0.15) player.vx = 0;
+    player.idlePhase += 0.05;
+  }
+
+  // Aplicar movimento horizontal
+  player.x += player.vx;
+
+  // Contenção na barreira vertical esquerda durante os 5 segundos iniciais
+  if (roundSystem.phase === 'prep') {
+    const minX = roundSystem.leftSpawnX - roundSystem.leftBarrierWidth * 0.5 + 22;
+    const maxX = roundSystem.leftSpawnX + roundSystem.leftBarrierWidth * 0.5 - 22;
+    if (player.x < minX) {
+      player.x = minX;
+      player.vx = 0;
+    } else if (player.x > maxX) {
+      player.x = maxX;
+      player.vx = 0;
+    }
+  }
+
+  // Gravidade e salto
+  const wasInAir = !player.onGround;
+  player.vy += WORLD.gravity;
+  player.y += player.vy;
+
+  if (player.y >= WORLD.groundY) {
+    player.y = WORLD.groundY;
+    player.vy = 0;
+    player.onGround = true;
+    if (wasInAir) {
+      player.landSquash = 1.0;
+    }
+  }
+
+  if (player.landSquash > 0) {
+    player.landSquash = Math.max(0, player.landSquash - 0.12);
+  }
+
+  updateEnemy(dt);
+  updateM1014Combat(dt);
+
+  // Câmera suave mantendo o personagem bem enquadrado
+  const targetCam = player.x - W * 0.38;
+  camera.x += (targetCam - camera.x) * 0.12;
+}
+
+// ==================== EVENTOS DE TOQUE, MOUSE E TECLADO ====================
+function getPos(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (clientX - rect.left) * (W / rect.width),
+    y: (clientY - rect.top) * (H / rect.height)
+  };
+}
+
+function handleSettingsPointerDown(p) {
+  if (
+    p.x >= lobbyButtons.back.x && p.x <= lobbyButtons.back.x + lobbyButtons.back.w &&
+    p.y >= lobbyButtons.back.y && p.y <= lobbyButtons.back.y + lobbyButtons.back.h
+  ) {
+    settingsState.open = false;
+    return true;
+  }
+  if (
+    p.x >= lobbyButtons.modeMobileBtn.x && p.x <= lobbyButtons.modeMobileBtn.x + lobbyButtons.modeMobileBtn.w &&
+    p.y >= lobbyButtons.modeMobileBtn.y && p.y <= lobbyButtons.modeMobileBtn.y + lobbyButtons.modeMobileBtn.h
+  ) {
+    setControlMode('mobile');
+    return true;
+  }
+  if (
+    p.x >= lobbyButtons.modeKbMouseBtn.x && p.x <= lobbyButtons.modeKbMouseBtn.x + lobbyButtons.modeKbMouseBtn.w &&
+    p.y >= lobbyButtons.modeKbMouseBtn.y && p.y <= lobbyButtons.modeKbMouseBtn.y + lobbyButtons.modeKbMouseBtn.h
+  ) {
+    setControlMode('keyboard_mouse');
+    return true;
+  }
+  return true;
+}
+
+function handleLobbyPointerDown(p) {
+  requestGameFullscreen();
+
+  if (settingsState.open) {
+    return handleSettingsPointerDown(p);
+  }
+
+  if (lobbySystem.screen === 'store' || lobbySystem.screen === 'vault') {
+    if (
+      p.x >= lobbyButtons.back.x && p.x <= lobbyButtons.back.x + lobbyButtons.back.w &&
+      p.y >= lobbyButtons.back.y && p.y <= lobbyButtons.back.y + lobbyButtons.back.h
+    ) {
+      lobbySystem.screen = 'lobby';
+      return true;
+    }
+
+    if (
+      lobbySystem.screen === 'vault' &&
+      p.x >= lobbyButtons.defaultBtn.x && p.x <= lobbyButtons.defaultBtn.x + lobbyButtons.defaultBtn.w &&
+      p.y >= lobbyButtons.defaultBtn.y && p.y <= lobbyButtons.defaultBtn.y + lobbyButtons.defaultBtn.h
+    ) {
+      resetLoadoutToDefault();
+      return true;
+    }
+
+    if (lobbySystem.screen === 'vault') {
+      for (let tab of lobbyButtons.tabs) {
+        if (
+          p.x >= tab.x && p.x <= tab.x + tab.w &&
+          p.y >= tab.y && p.y <= tab.y + tab.h
+        ) {
+          vaultState.activeCategory = tab.catId;
+          return true;
+        }
+      }
+    }
+
+    for (let card of lobbyButtons.cards) {
+      if (
+        p.x >= card.x && p.x <= card.x + card.w &&
+        p.y >= card.y && p.y <= card.y + card.h
+      ) {
+        if (card.mode === 'vault' && card.category && card.partId) {
+          player.loadout[card.category] = card.partId;
+          const part = findPart(card.category, card.partId);
+          lobbySystem.statusMessage = part ? `Peça "${part.name}" equipada!` : 'Combinação atualizada!';
+          lobbySystem.statusTimer = 1.8;
+        } else if (card.skinId && SKINS[card.skinId]) {
+          applyPresetToLoadout(card.skinId);
+          lobbySystem.statusMessage = `Skin "${SKINS[card.skinId].name}" equipada!`;
+          lobbySystem.statusTimer = 2.0;
+        }
+        return true;
+      }
+    }
+    return true;
+  }
+
+  if (lobbySystem.screen === 'lobby') {
+    if (
+      p.x >= lobbyButtons.store.x && p.x <= lobbyButtons.store.x + lobbyButtons.store.w &&
+      p.y >= lobbyButtons.store.y && p.y <= lobbyButtons.store.y + lobbyButtons.store.h
+    ) {
+      lobbySystem.screen = 'store';
+      return true;
+    }
+    if (
+      p.x >= lobbyButtons.vault.x && p.x <= lobbyButtons.vault.x + lobbyButtons.vault.w &&
+      p.y >= lobbyButtons.vault.y && p.y <= lobbyButtons.vault.y + lobbyButtons.vault.h
+    ) {
+      lobbySystem.screen = 'vault';
+      return true;
+    }
+    if (
+      p.x >= lobbyButtons.settings.x && p.x <= lobbyButtons.settings.x + lobbyButtons.settings.w &&
+      p.y >= lobbyButtons.settings.y && p.y <= lobbyButtons.settings.y + lobbyButtons.settings.h
+    ) {
+      settingsState.open = true;
+      return true;
+    }
+    if (
+      p.x >= lobbyButtons.play.x && p.x <= lobbyButtons.play.x + lobbyButtons.play.w &&
+      p.y >= lobbyButtons.play.y && p.y <= lobbyButtons.play.y + lobbyButtons.play.h
+    ) {
+      enterMatchFromLobby();
+      return true;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+function updateJoystickKnob(px, py) {
+  const dx = px - joystick.baseX;
+  const dy = py - joystick.baseY;
+  const dist = Math.hypot(dx, dy);
+  const maxDist = joystick.outerR - 8;
+
+  if (dist > maxDist) {
+    joystick.knobX = joystick.baseX + (dx / dist) * maxDist;
+    joystick.knobY = joystick.baseY + (dy / dist) * maxDist;
+  } else {
+    joystick.knobX = px;
+    joystick.knobY = py;
+  }
+  joystick.valueX = Math.max(-1, Math.min(1, (joystick.knobX - joystick.baseX) / maxDist));
+}
+
+function updateFireStickKnob(px, py) {
+  const dx = px - fireStick.baseX;
+  const dy = py - fireStick.baseY;
+  const dist = Math.hypot(dx, dy);
+  const maxDist = fireStick.outerR - 6;
+
+  if (dist > maxDist) {
+    fireStick.knobX = fireStick.baseX + (dx / dist) * maxDist;
+    fireStick.knobY = fireStick.baseY + (dy / dist) * maxDist;
+  } else {
+    fireStick.knobX = px;
+    fireStick.knobY = py;
+  }
+
+  const relX = fireStick.knobX - fireStick.baseX;
+  const relY = fireStick.knobY - fireStick.baseY;
+  const mag = Math.min(1, Math.hypot(relX, relY) / maxDist);
+  fireStick.magnitude = mag;
+  if (mag > 0.05) {
+    const len = Math.hypot(relX, relY);
+    fireStick.dirX = relX / len;
+    fireStick.dirY = relY / len;
+  }
+}
+
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  requestGameFullscreen();
+  for (let t of e.changedTouches) {
+    const p = getPos(t.clientX, t.clientY);
+
+    if (lobbySystem.screen !== 'match' || settingsState.open) {
+      handleLobbyPointerDown(p);
+      continue;
+    }
+
+    if (roundSystem.phase === 'match_end') {
+      if (
+        p.x >= restartMatchBtnRect.x && p.x <= restartMatchBtnRect.x + restartMatchBtnRect.w &&
+        p.y >= restartMatchBtnRect.y && p.y <= restartMatchBtnRect.y + restartMatchBtnRect.h
+      ) {
+        resetMatch();
+      }
+      continue;
+    }
+
+    // Botão SAIR da partida para o Lobby
+    if (
+      p.x >= exitMatchBtnRect.x && p.x <= exitMatchBtnRect.x + exitMatchBtnRect.w &&
+      p.y >= exitMatchBtnRect.y && p.y <= exitMatchBtnRect.y + exitMatchBtnRect.h
+    ) {
+      exitMatchToLobby();
+      continue;
+    }
+
+    // Botão de Configurações durante a partida
+    if (
+      p.x >= matchSettingsBtnRect.x && p.x <= matchSettingsBtnRect.x + matchSettingsBtnRect.w &&
+      p.y >= matchSettingsBtnRect.y && p.y <= matchSettingsBtnRect.y + matchSettingsBtnRect.h
+    ) {
+      settingsState.open = true;
+      continue;
+    }
+
+    // Verifica clique/toque na M1014 no HUD
+    if (
+      p.x >= m1014HudRect.x && p.x <= m1014HudRect.x + m1014HudRect.w &&
+      p.y >= m1014HudRect.y && p.y <= m1014HudRect.y + m1014HudRect.h
+    ) {
+      startM1014Draw();
+    }
+    // Verifica clique/toque no sub-slot inferior direito para devolver o punho
+    else if (
+      p.x >= rightSubSlotRect.x && p.x <= rightSubSlotRect.x + rightSubSlotRect.w &&
+      p.y >= rightSubSlotRect.y && p.y <= rightSubSlotRect.y + rightSubSlotRect.h
+    ) {
+      swapFromRightSubSlot();
+    }
+    // Verifica botão analógico de tiro quando M1014 está equipada e modo Mobile ativo
+    else if (
+      isMobileControlsEnabled() &&
+      player.m1014Equipped &&
+      !fireStick.active &&
+      Math.hypot(p.x - fireStick.baseX, p.y - fireStick.baseY) <= fireStick.outerR * 1.35
+    ) {
+      fireStick.active = true;
+      fireStick.touchId = t.identifier;
+      updateFireStickKnob(p.x, p.y);
+    }
+    // Verifica botão de pulo (modo Mobile)
+    else if (isMobileControlsEnabled() && Math.hypot(p.x - jumpBtn.x, p.y - jumpBtn.y) <= jumpBtn.r * 1.25) {
+      jumpBtn.pressed = true;
+      jumpBtn.touchId = t.identifier;
+      triggerJump();
+    }
+    // Verifica analógico esquerdo (metade inferior esquerda no modo Mobile)
+    else if (isMobileControlsEnabled() && p.x < W * 0.45 && p.y > H * 0.45 && !joystick.active) {
+      joystick.active = true;
+      joystick.touchId = t.identifier;
+      updateJoystickKnob(p.x, p.y);
+    }
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  if (lobbySystem.screen !== 'match' || settingsState.open) return;
+  for (let t of e.changedTouches) {
+    if (joystick.active && t.identifier === joystick.touchId) {
+      const p = getPos(t.clientX, t.clientY);
+      updateJoystickKnob(p.x, p.y);
+    }
+    if (fireStick.active && t.identifier === fireStick.touchId) {
+      const p = getPos(t.clientX, t.clientY);
+      updateFireStickKnob(p.x, p.y);
+    }
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchend', (e) => {
+  e.preventDefault();
+  for (let t of e.changedTouches) {
+    if (t.identifier === joystick.touchId) {
+      joystick.active = false;
+      joystick.touchId = null;
+      joystick.valueX = 0;
+      joystick.knobX = joystick.baseX;
+      joystick.knobY = joystick.baseY;
+    }
+    if (t.identifier === jumpBtn.touchId) {
+      jumpBtn.pressed = false;
+      jumpBtn.touchId = null;
+    }
+    if (t.identifier === fireStick.touchId) {
+      fireStick.active = false;
+      fireStick.touchId = null;
+      fireStick.knobX = fireStick.baseX;
+      fireStick.knobY = fireStick.baseY;
+      fireStick.magnitude = 0;
+    }
+  }
+}, { passive: false });
+
+// Suporte a Mouse (para testar no PC)
+canvas.addEventListener('mousedown', (e) => {
+  const p = getPos(e.clientX, e.clientY);
+  requestGameFullscreen();
+
+  if (lobbySystem.screen !== 'match' || settingsState.open) {
+    handleLobbyPointerDown(p);
+    return;
+  }
+
+  if (roundSystem.phase === 'match_end') {
+    if (
+      p.x >= restartMatchBtnRect.x && p.x <= restartMatchBtnRect.x + restartMatchBtnRect.w &&
+      p.y >= restartMatchBtnRect.y && p.y <= restartMatchBtnRect.y + restartMatchBtnRect.h
+    ) {
+      resetMatch();
+    }
+    return;
+  }
+
+  // Botão SAIR da partida para o Lobby
+  if (
+    p.x >= exitMatchBtnRect.x && p.x <= exitMatchBtnRect.x + exitMatchBtnRect.w &&
+    p.y >= exitMatchBtnRect.y && p.y <= exitMatchBtnRect.y + exitMatchBtnRect.h
+  ) {
+    exitMatchToLobby();
+    return;
+  }
+
+  // Botão de Configurações durante a partida
+  if (
+    p.x >= matchSettingsBtnRect.x && p.x <= matchSettingsBtnRect.x + matchSettingsBtnRect.w &&
+    p.y >= matchSettingsBtnRect.y && p.y <= matchSettingsBtnRect.y + matchSettingsBtnRect.h
+  ) {
+    settingsState.open = true;
+    return;
+  }
+
+  if (
+    p.x >= m1014HudRect.x && p.x <= m1014HudRect.x + m1014HudRect.w &&
+    p.y >= m1014HudRect.y && p.y <= m1014HudRect.y + m1014HudRect.h
+  ) {
+    startM1014Draw();
+  } else if (
+    p.x >= rightSubSlotRect.x && p.x <= rightSubSlotRect.x + rightSubSlotRect.w &&
+    p.y >= rightSubSlotRect.y && p.y <= rightSubSlotRect.y + rightSubSlotRect.h
+  ) {
+    swapFromRightSubSlot();
+  } else if (
+    isMobileControlsEnabled() &&
+    player.m1014Equipped &&
+    !fireStick.active &&
+    Math.hypot(p.x - fireStick.baseX, p.y - fireStick.baseY) <= fireStick.outerR * 1.35
+  ) {
+    fireStick.active = true;
+    fireStick.touchId = 'mouse';
+    updateFireStickKnob(p.x, p.y);
+  } else if (isMobileControlsEnabled() && Math.hypot(p.x - jumpBtn.x, p.y - jumpBtn.y) <= jumpBtn.r * 1.25) {
+    jumpBtn.pressed = true;
+    triggerJump();
+  } else if (isMobileControlsEnabled() && Math.hypot(p.x - joystick.baseX, p.y - joystick.baseY) <= joystick.outerR * 1.4) {
+    joystick.active = true;
+    joystick.touchId = 'mouse';
+    updateJoystickKnob(p.x, p.y);
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (lobbySystem.screen !== 'match' || settingsState.open) return;
+  if (joystick.active && joystick.touchId === 'mouse') {
+    const p = getPos(e.clientX, e.clientY);
+    updateJoystickKnob(p.x, p.y);
+  }
+  if (fireStick.active && fireStick.touchId === 'mouse') {
+    const p = getPos(e.clientX, e.clientY);
+    updateFireStickKnob(p.x, p.y);
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  if (joystick.touchId === 'mouse') {
+    joystick.active = false;
+    joystick.touchId = null;
+    joystick.valueX = 0;
+    joystick.knobX = joystick.baseX;
+    joystick.knobY = joystick.baseY;
+  }
+  if (fireStick.touchId === 'mouse') {
+    fireStick.active = false;
+    fireStick.touchId = null;
+    fireStick.knobX = fireStick.baseX;
+    fireStick.knobY = fireStick.baseY;
+    fireStick.magnitude = 0;
+  }
+  jumpBtn.pressed = false;
+});
+
+// Suporte a Teclado
+window.addEventListener('keydown', (e) => {
+  if (lobbySystem.screen !== 'match' || settingsState.open) return;
+  if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+  if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+  if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') {
+    keys.up = true;
+    triggerJump();
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+  if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+  if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') keys.up = false;
+});
+
+// ==================== LOOP ====================
+function loop() {
+  update();
+  ctx.clearRect(0, 0, W, H);
+
+  if (lobbySystem.screen === 'lobby') {
+    drawLobbyScreen();
+    drawSettingsOverlay();
+    requestAnimationFrame(loop);
+    return;
+  }
+
+  if (lobbySystem.screen === 'store' || lobbySystem.screen === 'vault') {
+    drawLobbyScreen();
+    drawStoreOrVaultOverlay(lobbySystem.screen);
+    drawSettingsOverlay();
+    requestAnimationFrame(loop);
+    return;
+  }
+
+  drawWorld();
+  drawEnemy2D();
+  drawAdam2D();
+  drawPelletTracers();
+  drawDamagePopups();
+  drawRoundPrepBox();
+  drawHUD();
+  drawMatchEndOverlay();
+  drawSettingsOverlay();
+  requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
